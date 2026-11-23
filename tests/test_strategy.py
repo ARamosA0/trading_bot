@@ -1,5 +1,5 @@
 from app.models import Candle, Profile
-from app.strategy import ONE_HOUR_MS, StrategyState, detect_hvn_touch, rsi_divergence
+from app.strategy import ONE_HOUR_MS, StrategyState, detect_hvn_touch
 
 PROFILE = Profile(poc=100.0, vah=105.0, val=95.0, hvns=(100.0,), row_size=0.5)
 
@@ -35,41 +35,29 @@ def test_hvn_touch_from_below_is_bearish_resistance():
     )
 
 
-def test_rsi_divergence_requires_confirmed_latest_pivot(monkeypatch):
-    prices = [96.0, 97.0, 98.0, 99.0, 100.0, 95.0]
-    prices += [101.0 + (index - 6) for index in range(6, 28)]
-    prices += [90.0, 95.0]
+def test_strategy_passes_divergence_settings(monkeypatch):
+    captured = {}
 
-    def fake_rsi(values, period=14):
-        if len(values) == 6:
-            return 30.0
-        if len(values) == 29:
-            return 40.0
-        return 50.0
+    def fake_divergence(candles, period=14, *, quality="strict", wait_confirmation=True):
+        captured["period"] = period
+        captured["quality"] = quality
+        captured["wait_confirmation"] = wait_confirmation
+        return None
 
-    monkeypatch.setattr("app.strategy.rsi", fake_rsi)
-    candles = [Candle(index * ONE_HOUR_MS, price, price, price, price, 1.0) for index, price in enumerate(prices)]
+    monkeypatch.setattr("app.strategy.detect_hvn_touch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
+    monkeypatch.setattr("app.strategy._ema_cross", lambda *args, **kwargs: None)
+    state = StrategyState(
+        period=14,
+        ema_period=15,
+        context_window=16,
+        divergence_quality="normal",
+        divergence_wait_confirmation=False,
+    )
 
-    assert rsi_divergence(candles) == "alcista"
+    state.update(hourly(3), PROFILE)
 
-
-def test_rsi_divergence_ignores_stale_pivot(monkeypatch):
-    prices = [96.0, 97.0, 98.0, 99.0, 100.0, 95.0]
-    prices += [101.0 + (index - 6) for index in range(6, 15)]
-    prices += [90.0, 95.0]
-    prices += [102.0 + (index - 17) for index in range(17, 30)]
-
-    def fake_rsi(values, period=14):
-        if len(values) == 6:
-            return 30.0
-        if len(values) == 16:
-            return 40.0
-        return 50.0
-
-    monkeypatch.setattr("app.strategy.rsi", fake_rsi)
-    candles = [Candle(index * ONE_HOUR_MS, price, price, price, price, 1.0) for index, price in enumerate(prices)]
-
-    assert rsi_divergence(candles) is None
+    assert captured == {"period": 14, "quality": "normal", "wait_confirmation": False}
 
 
 def test_strategy_sends_partial_events_and_one_final_signal(monkeypatch):
@@ -83,7 +71,7 @@ def test_strategy_sends_partial_events_and_one_final_signal(monkeypatch):
             return "alcista", "toque de HVN 100.00 desde arriba (posible soporte)"
         return None
 
-    def fake_divergence(candles, period=14, lookback=40):
+    def fake_divergence(candles, period=14, **kwargs):
         return "alcista" if candles[-1].timestamp == divergence_bar else None
 
     def fake_cross(candles, period):
@@ -120,7 +108,7 @@ def test_strategy_requires_hvn_context(monkeypatch):
     monkeypatch.setattr("app.strategy.detect_hvn_touch", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "app.strategy.rsi_divergence",
-        lambda candles, period=14, lookback=40: "alcista" if candles[-1].timestamp == divergence_bar else None,
+        lambda candles, period=14, **kwargs: "alcista" if candles[-1].timestamp == divergence_bar else None,
     )
     monkeypatch.setattr(
         "app.strategy._ema_cross",
@@ -148,7 +136,7 @@ def test_strategy_requires_ema_cross(monkeypatch):
     )
     monkeypatch.setattr(
         "app.strategy.rsi_divergence",
-        lambda candles, period=14, lookback=40: "alcista" if candles[-1].timestamp == divergence_bar else None,
+        lambda candles, period=14, **kwargs: "alcista" if candles[-1].timestamp == divergence_bar else None,
     )
     monkeypatch.setattr("app.strategy._ema_cross", lambda *args, **kwargs: None)
 
@@ -169,7 +157,7 @@ def test_strategy_does_not_pair_opposite_directions(monkeypatch):
             return "alcista", "toque de HVN 100.00 desde arriba (posible soporte)"
         return None
 
-    def fake_divergence(candles, period=14, lookback=40):
+    def fake_divergence(candles, period=14, **kwargs):
         return "bajista" if candles[-1].timestamp == divergence_bar else None
 
     def fake_cross(candles, period):
@@ -196,7 +184,7 @@ def test_strategy_expires_context_after_configured_window(monkeypatch):
             return "alcista", "toque de HVN 100.00 desde arriba (posible soporte)"
         return None
 
-    def fake_divergence(candles, period=14, lookback=40):
+    def fake_divergence(candles, period=14, **kwargs):
         return "alcista" if candles[-1].timestamp == divergence_bar else None
 
     def fake_cross(candles, period):
@@ -223,7 +211,7 @@ def test_strategy_does_not_reuse_the_same_context(monkeypatch):
             return "alcista", "toque de HVN 100.00 desde arriba (posible soporte)"
         return None
 
-    def fake_divergence(candles, period=14, lookback=40):
+    def fake_divergence(candles, period=14, **kwargs):
         return "alcista" if candles[-1].timestamp == divergence_bar else None
 
     def fake_cross(candles, period):

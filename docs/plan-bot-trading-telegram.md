@@ -37,7 +37,7 @@ El bot debe:
 
 - **RSI:** período 14 con Wilder/RMA; detectar divergencia alcista/bajista usando pivotes de 1h y evitar señales con velas incompletas.
 - **EMA:** período 15 aplicada al cierre de 1h; la confirmación ocurre únicamente cuando la vela 1h cierra cruzando la EMA.
-- **Volume Profile:** 500 filas, área de valor del 70%, actualización/ampliación cada 4 horas y únicamente los 5 HVN con mayor volumen. Se calcula con el precio típico de velas 4h del intervalo seleccionado.
+- **Volume Profile:** 500 filas, área de valor del 70%, actualización/ampliación cada 4 horas y únicamente los 5 HVN con mayor volumen. Sin footprint, el volumen de cada vela 4h se reparte uniformemente sobre su rango low-high y el área de valor crece de forma contigua desde el POC hacia la fila vecina más cargada (empate hacia arriba), como en `docs/VP_indicator.txt`.
 - **Inicio configurable:** `/define HH:MM DD/MM/YY` descarga velas históricas 4h desde el punto indicado hasta la última vela cerrada. Un nuevo `/define` reemplaza el perfil anterior; después el perfil crece con cada nueva vela 4h cerrada.
 - Temporalidad de señal: la alerta final se evalúa en 1h y usa el perfil 4h como contexto; las velas de 15m y 30m se construyen para historial, pero no generan señales en la implementación actual.
 

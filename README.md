@@ -56,6 +56,8 @@ MARKET_PROVIDER=bitget
 SYMBOL=BTCUSDT
 TIMEZONE=America/Lima
 RSI_PERIOD=14
+RSI_DIVERGENCE_QUALITY=strict
+RSI_DIVERGENCE_WAIT_CONFIRMATION=true
 EMA_PERIOD=15
 VOLUME_PROFILE_ROWS=500
 VOLUME_PROFILE_VALUE_AREA=70
@@ -132,7 +134,23 @@ La estrategia evalúa únicamente velas cerradas de 1h y envía tres tipos de me
 
 El toque de HVN y la divergencia son avisos informativos previos; la alerta final requiere las tres confirmaciones. La ventana de relación se configura con `SIGNAL_CONTEXT_WINDOW` (por defecto 16 velas de 1h).
 
-El Volume Profile utiliza 500 filas, un área de valor del 70% y velas 4h cerradas desde el punto inicial definido. Los HVN se calculan sobre el precio típico de cada vela 4h; el perfil se amplía al cerrar cada nueva vela 4h. No se usan datos privados del exchange.
+### Detector de divergencias RSI
+
+El detector es un port determinista del indicador de TradingView incluido en `docs/RSI_Indicator_code_from_tv.txt`:
+
+- RSI de Wilder de 14 períodos sobre cierres de 1h.
+- Pivotes RSI estrictos con 5 velas a la izquierda y 3 a la derecha; el pivote solo existe cuando las 3 velas derechas ya cerraron.
+- Extremo de precio alrededor del pivote con tolerancia de 2 velas.
+- Filtros `strict` (por defecto): RSI en zona 35/65, al menos 5 puntos de divergencia RSI y 0.5 ATR de recorrido de precio.
+- Filtros `normal`: RSI en zona 40/60, al menos 3 puntos y 0.25 ATR.
+- La línea RSI entre los dos pivotes no debe ser atravesada por un RSI intermedio en contra de la divergencia.
+- Los pivotes deben estar separados por 5 a 60 velas; se conservan los últimos 5 de cada lado.
+- Con `RSI_DIVERGENCE_WAIT_CONFIRMATION=true` (por defecto), la divergencia solo se publica cuando una vela cerrada de 1h cierra por encima del máximo (alcista) o por debajo del mínimo (bajista) formado desde el segundo pivote, dentro de 10 velas. El setup se cancela si el precio cierra al otro lado del segundo pivote.
+- Cooldown del detector: 15 velas para `strict` y 10 para `normal`.
+
+`RSI_DIVERGENCE_WAIT_CONFIRMATION=false` publica la divergencia al confirmarse el segundo pivote, sin esperar el cierre de ruptura. En ambos casos el aviso es informativo y la alerta final sigue exigiendo el toque de HVN y el cruce de EMA(15). Si hay señales alcistas y bajistas en la misma vela, o faltan datos, no se publica ninguna.
+
+El Volume Profile utiliza 500 filas, un área de valor del 70% y velas 4h cerradas desde el punto inicial definido. Como no se usa footprint, el volumen de cada vela 4h se reparte uniformemente entre las filas cubiertas por su rango low-high, igual que el fallback del indicador de referencia (`docs/VP_indicator.txt`). El área de valor crece de forma contigua desde el POC hacia la fila vecina con más volumen (empate hacia arriba); los 5 HVN son las filas con más volumen. El perfil se amplía al cerrar cada nueva vela 4h. No se usan datos privados del exchange.
 
 Al ejecutar `/define`, el bot descarga las velas 4h históricas desde esa fecha hasta la última vela cerrada disponible. El punto anterior se sobrescribe completamente. Después, cada nueva vela 4h cerrada se agrega al perfil y este se recalcula hacia la derecha. La hora se interpreta según `TIMEZONE` (por defecto `America/Lima`, UTC−5).
 

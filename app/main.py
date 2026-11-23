@@ -29,7 +29,21 @@ async def run() -> None:
         config.profile_hvn_count,
         config.profile_refresh_hours,
     )
-    strategy = StrategyState(config.rsi_period, config.ema_period, config.signal_context_window)
+    strategy = StrategyState(
+        period=config.rsi_period,
+        ema_period=config.ema_period,
+        context_window=config.signal_context_window,
+        divergence_quality=config.rsi_divergence_quality,
+        divergence_wait_confirmation=config.rsi_divergence_wait_confirmation,
+    )
+    logger.info(
+        "Estrategia: RSI(%s), divergencia %s, confirmación de precio %s, EMA(%s), ventana %s velas",
+        config.rsi_period,
+        config.rsi_divergence_quality,
+        config.rsi_divergence_wait_confirmation,
+        config.ema_period,
+        config.signal_context_window,
+    )
     latest_price = {"value": None}
 
     def status_text() -> str:

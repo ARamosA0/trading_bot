@@ -10,6 +10,13 @@ def _csv_ints(value: str) -> tuple[int, ...]:
     return tuple(int(item.strip()) for item in value.split(",") if item.strip())
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_token: str
@@ -18,6 +25,8 @@ class Settings:
     symbol: str
     timezone: str
     rsi_period: int
+    rsi_divergence_quality: str
+    rsi_divergence_wait_confirmation: bool
     profile_rows: int
     profile_value_area: float
     profile_hvn_count: int
@@ -33,6 +42,9 @@ def settings() -> Settings:
     provider = os.getenv("MARKET_PROVIDER", "bitget").lower()
     if provider not in {"bitget", "binance"}:
         raise ValueError("MARKET_PROVIDER debe ser 'bitget' o 'binance'")
+    divergence_quality = os.getenv("RSI_DIVERGENCE_QUALITY", "strict").strip().lower()
+    if divergence_quality not in {"strict", "normal"}:
+        raise ValueError("RSI_DIVERGENCE_QUALITY debe ser 'strict' o 'normal'")
     return Settings(
         telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
         chat_ids=_csv_ints(os.getenv("TELEGRAM_CHAT_IDS", "")),
@@ -40,6 +52,8 @@ def settings() -> Settings:
         symbol=os.getenv("SYMBOL", "BTCUSDT").upper(),
         timezone=os.getenv("TIMEZONE", "America/Lima"),
         rsi_period=int(os.getenv("RSI_PERIOD", "14")),
+        rsi_divergence_quality=divergence_quality,
+        rsi_divergence_wait_confirmation=_bool_env("RSI_DIVERGENCE_WAIT_CONFIRMATION", True),
         profile_rows=int(os.getenv("VOLUME_PROFILE_ROWS", "500")),
         profile_value_area=float(os.getenv("VOLUME_PROFILE_VALUE_AREA", "70")),
         profile_hvn_count=int(os.getenv("VOLUME_PROFILE_HVN_COUNT", "5")),

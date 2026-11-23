@@ -1,36 +1,9 @@
 from dataclasses import dataclass
 
-from .indicators import ema, rsi
+from .indicators import ema, rsi, rsi_divergence
 from .models import Candle, MarketEvent, Profile, Signal
 
 ONE_HOUR_MS = 60 * 60 * 1000
-
-
-def _pivots(values: list[float]) -> tuple[list[int], list[int]]:
-    lows = [i for i in range(1, len(values) - 1) if values[i] <= values[i - 1] and values[i] <= values[i + 1]]
-    highs = [i for i in range(1, len(values) - 1) if values[i] >= values[i - 1] and values[i] >= values[i + 1]]
-    return lows, highs
-
-
-def rsi_divergence(candles: list[Candle], period: int = 14, lookback: int = 40) -> str | None:
-    """Return a divergence only when its second pivot is confirmed by the latest closed 1h candle."""
-    prices = [candle.close for candle in candles[-lookback:]]
-    if len(prices) < period + 8:
-        return None
-    rsi_values = [rsi(prices[: i + 1], period) for i in range(len(prices))]
-    lows, highs = _pivots(prices)
-    confirmed_pivot = len(prices) - 2
-    valid_lows = [i for i in lows if rsi_values[i] is not None]
-    valid_highs = [i for i in highs if rsi_values[i] is not None]
-    if len(valid_lows) >= 2:
-        first, second = valid_lows[-2:]
-        if second == confirmed_pivot and prices[second] < prices[first] and rsi_values[second] > rsi_values[first]:
-            return "alcista"
-    if len(valid_highs) >= 2:
-        first, second = valid_highs[-2:]
-        if second == confirmed_pivot and prices[second] > prices[first] and rsi_values[second] < rsi_values[first]:
-            return "bajista"
-    return None
 
 
 def detect_hvn_touch(candles: list[Candle], profile: Profile) -> tuple[str, str] | None:
@@ -77,10 +50,19 @@ class _PendingEvent:
 class StrategyState:
     """Track 1h HVN/divergence events and emit one final alert after the EMA confirmation."""
 
-    def __init__(self, period: int = 14, ema_period: int = 15, context_window: int = 16):
+    def __init__(
+        self,
+        period: int = 14,
+        ema_period: int = 15,
+        context_window: int = 16,
+        divergence_quality: str = "strict",
+        divergence_wait_confirmation: bool = True,
+    ):
         self.period = period
         self.ema_period = ema_period
         self.context_window = context_window
+        self.divergence_quality = divergence_quality
+        self.divergence_wait_confirmation = divergence_wait_confirmation
         self._last_bar_timestamp: int | None = None
         self._bar_index = -1
         self._pending_hvn: list[_PendingEvent] = []
@@ -135,7 +117,12 @@ class StrategyState:
             self._pending_hvn.append(_PendingEvent(direction, reason, self._bar_index))
             events.append(MarketEvent("hvn_touch", direction, "1h", current.close, current_rsi, profile, reason, close_timestamp))
 
-        divergence = rsi_divergence(continuous, self.period)
+        divergence = rsi_divergence(
+            continuous,
+            self.period,
+            quality=self.divergence_quality,
+            wait_confirmation=self.divergence_wait_confirmation,
+        )
         if divergence:
             reason = f"Divergencia RSI {divergence} confirmada en 1h"
             self._pending_divergences.append(_PendingEvent(divergence, reason, self._bar_index))
