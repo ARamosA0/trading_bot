@@ -4,15 +4,19 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 from .alerts import AlertService
 
 
-def build_application(token: str, alerts: AlertService, status_text, define_profile) -> Application:
+def build_application(
+    token: str, alerts: AlertService, status_text, define_profile, choose_timeframe, ema_period: int = 15
+) -> Application:
     application = Application.builder().token(token).build()
 
     async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if update.effective_message:
             await update.effective_message.reply_text(
                 "Bot activo. Usa /status para ver el proveedor y el Volume Profile 4h, "
-                "/last para la última señal y /define HH:MM DD/MM/YY para definir el perfil 4h. "
-                "Las alertas se evalúan al cierre de velas de 1h: toque de HVN, divergencia RSI y confirmación EMA(15)."
+                "/last para la última señal, /define HH:MM DD/MM/YY para definir el perfil 4h "
+                "y /temporalidad 1h o 15m para elegir las velas de las alertas. "
+                "Las alertas se evalúan al cierre de cada vela de esa temporalidad: "
+                f"toque de HVN, divergencia RSI y confirmación EMA({ema_period})."
             )
 
     async def status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -42,8 +46,18 @@ def build_application(token: str, alerts: AlertService, status_text, define_prof
             message = "No se pudo cargar el histórico. Revisa los logs e inténtalo de nuevo."
         await update.effective_message.reply_text(message)
 
+    async def timeframe(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not update.effective_message:
+            return
+        try:
+            message = await choose_timeframe(context.args, update.effective_chat.id if update.effective_chat else None)
+        except ValueError as exc:
+            message = f"Error: {exc}"
+        await update.effective_message.reply_text(message)
+
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("status", status))
     application.add_handler(CommandHandler("last", last))
     application.add_handler(CommandHandler("define", define))
+    application.add_handler(CommandHandler("temporalidad", timeframe))
     return application

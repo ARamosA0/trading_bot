@@ -1,0 +1,109 @@
+import logging
+
+from app.journal import CROSS_LOGGER, STATUS_LOGGER, log_closed_candle
+from app.models import Candle, Profile, Signal
+from app.strategy import ONE_HOUR_MS, StrategyState
+
+FIFTEEN_MINUTES_MS = 15 * 60 * 1000
+PROFILE = Profile(poc=100.0, vah=105.0, val=95.0, hvns=(99.0, 101.0), row_size=0.5)
+
+
+def rising(count: int = 30) -> list[Candle]:
+    """Closes always above their EMA: no cross."""
+    return [Candle(index * ONE_HOUR_MS, 100.0, 101.0, 99.0, 100.0 + index, 10.0) for index in range(count)]
+
+
+def crossing_up(interval_ms: int = ONE_HOUR_MS) -> list[Candle]:
+    """Flat, a dip below the EMA, then a close back above it on the last candle."""
+    closes = [100.0] * 20 + [98.0] * 3 + [102.0]
+    return [Candle(index * interval_ms, close, close + 1, close - 1, close, 10.0) for index, close in enumerate(closes)]
+
+
+def lines(caplog, logger_name: str) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.name == logger_name]
+
+
+def test_closed_hour_writes_status_with_indicators_and_profile(caplog):
+    caplog.set_level(logging.INFO)
+    candles = rising()
+
+    log_closed_candle(candles, StrategyState(period=14, ema_period=15), "bitget", PROFILE, None)
+
+    [status] = lines(caplog, STATUS_LOGGER)
+    closed_at = "1970-01-02 06:00 UTC"  # hour 29 opens at 05:00 and closes at 06:00
+    assert status.startswith(f"vela 1h | cierre {closed_at}")
+    assert "proveedor bitget" in status
+    assert "precio 129.00" in status
+    assert "RSI(14) 100.00" in status
+    assert "EMA(15) " in status
+    assert "POC 100.00" in status and "VAL 95.00" in status and "VAH 105.00" in status
+    assert "HVN 99.00, 101.00" in status
+
+
+def test_status_says_when_profile_is_missing(caplog):
+    caplog.set_level(logging.INFO)
+
+    log_closed_candle(rising(), StrategyState(), "binance", None, None)
+
+    [status] = lines(caplog, STATUS_LOGGER)
+    assert "sin Volume Profile" in status
+
+
+def test_hour_without_ema_cross_writes_nothing_to_cross_log(caplog):
+    caplog.set_level(logging.INFO)
+
+    log_closed_candle(rising(), StrategyState(ema_period=15), "bitget", PROFILE, None)
+
+    assert lines(caplog, CROSS_LOGGER) == []
+
+
+def test_ema_cross_without_signal_lists_pending_contexts(caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    candles = crossing_up()
+    monkeypatch.setattr("app.strategy.detect_hvn_touch", lambda *args, **kwargs: ("bajista", "toque de prueba"))
+    monkeypatch.setattr("app.strategy.rsi_divergence", lambda *args, **kwargs: None)
+    strategy = StrategyState(period=14, ema_period=3)
+    update = strategy.update(candles, PROFILE)
+
+    log_closed_candle(candles, strategy, "bitget", PROFILE, update.signal)
+
+    [cross] = lines(caplog, CROSS_LOGGER)
+    assert cross.startswith("cruce alcista EMA(3)")
+    assert "precio 102.00" in cross
+    assert "sin señal" in cross
+    assert "toques HVN bajista" in cross
+    assert "divergencias ninguna" in cross
+
+
+def test_ema_cross_that_confirms_signal_names_it(caplog):
+    caplog.set_level(logging.INFO)
+    candles = crossing_up()
+    signal = Signal("COMPRA", "1h", 102.0, 60.0, PROFILE, "motivo", candles[-1].timestamp + ONE_HOUR_MS, 99.5, "alcista", "toque")
+
+    log_closed_candle(candles, StrategyState(ema_period=3), "bitget", PROFILE, signal)
+
+    [cross] = lines(caplog, CROSS_LOGGER)
+    assert "señal COMPRA" in cross
+
+
+def test_ema_cross_without_profile_says_why_there_is_no_signal(caplog):
+    caplog.set_level(logging.INFO)
+
+    log_closed_candle(crossing_up(), StrategyState(ema_period=3), "bitget", None, None)
+
+    [cross] = lines(caplog, CROSS_LOGGER)
+    assert "sin señal: no hay Volume Profile" in cross
+
+
+def test_fifteen_minute_lines_name_their_timeframe(caplog):
+    caplog.set_level(logging.INFO)
+    candles = crossing_up(FIFTEEN_MINUTES_MS)
+
+    log_closed_candle(candles, StrategyState(period=14, ema_period=3, timeframe="15m"), "bitget", PROFILE, None)
+
+    [status] = lines(caplog, STATUS_LOGGER)
+    [cross] = lines(caplog, CROSS_LOGGER)
+    # Candle 23 opens at 05:45 and closes at 06:00.
+    assert status.startswith("vela 15m | cierre 1970-01-01 06:00 UTC")
+    assert "velas 15m 24" in status
+    assert cross.startswith("cruce alcista EMA(3) 15m | cierre 1970-01-01 06:00 UTC")

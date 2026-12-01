@@ -26,6 +26,33 @@ def _value_area_bounds(volumes: list[float], percent: float) -> tuple[int, int, 
     return poc, high_index, low_index
 
 
+def _peak_rows(volumes: list[float]) -> list[int]:
+    """Rows at the top of each volume hill; a flat top counts once, at its centre."""
+    peaks = []
+    start = 0
+    while start < len(volumes):
+        end = start
+        while end + 1 < len(volumes) and volumes[end + 1] == volumes[start]:
+            end += 1
+        left = volumes[start - 1] if start > 0 else 0.0
+        right = volumes[end + 1] if end + 1 < len(volumes) else 0.0
+        if volumes[start] > left and volumes[start] > right:
+            peaks.append((start + end) // 2)
+        start = end + 1
+    return peaks
+
+
+def _hvn_rows(volumes: list[float], hvn_count: int) -> list[int]:
+    """The largest volume peaks above the average peak, at most `hvn_count`."""
+    peaks = _peak_rows(volumes)
+    if not peaks:
+        return []
+    average = sum(volumes[index] for index in peaks) / len(peaks)
+    # When every peak is equal none is above the average: keep them all.
+    above = [index for index in peaks if volumes[index] > average] or peaks
+    return sorted(above, key=volumes.__getitem__, reverse=True)[:max(1, hvn_count)]
+
+
 def volume_profile(
     candles: list[Candle],
     rows: int = 1000,
@@ -36,7 +63,8 @@ def volume_profile(
 
     Without footprint data, each candle's volume is spread uniformly over the
     rows covered by its low-high range, and the value area grows contiguously
-    from the POC towards the busier adjacent row.
+    from the POC towards the busier adjacent row. HVNs are the largest volume
+    peaks among those above the average peak, at most `hvn_count`.
     """
     if not candles or rows < 2 or not 0 < value_area_percent <= 100:
         return None
@@ -59,7 +87,7 @@ def volume_profile(
             volumes[index] += share
 
     poc_index, high_index, low_index = _value_area_bounds(volumes, value_area_percent)
-    hvn_indices = sorted(range(rows), key=volumes.__getitem__, reverse=True)[:max(1, hvn_count)]
+    hvn_indices = _hvn_rows(volumes, hvn_count) or [poc_index]
     return Profile(
         poc=low + (poc_index + 0.5) * row_size,
         vah=low + (high_index + 1) * row_size,

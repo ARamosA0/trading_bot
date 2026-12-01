@@ -1,6 +1,6 @@
 # BTC/USDT Telegram Alerts
 
-Bot de alertas (sin trading) que consume datos públicos de Bitget, detecta toques de HVN y divergencias RSI en 1h, confirma con EMA en 1h y calcula el Volume Profile con velas de 4h. Si Bitget no está disponible, se puede seleccionar Binance con `MARKET_PROVIDER=binance`.
+Bot de alertas (sin trading) que consume datos públicos de Bitget, detecta toques de HVN y divergencias RSI en velas de 1h o 15m (a elegir), confirma con EMA en esa misma temporalidad y calcula el Volume Profile con velas de 4h. Si Bitget no está disponible, se puede seleccionar Binance con `MARKET_PROVIDER=binance`.
 
 ## Agente de OpenCode
 
@@ -61,9 +61,16 @@ RSI_DIVERGENCE_WAIT_CONFIRMATION=true
 EMA_PERIOD=15
 VOLUME_PROFILE_ROWS=500
 VOLUME_PROFILE_VALUE_AREA=70
-VOLUME_PROFILE_HVN_COUNT=5
+VOLUME_PROFILE_HVN_COUNT=10
 VOLUME_PROFILE_REFRESH_HOURS=4
+VOLUME_PROFILE_WINDOW=240
 SIGNAL_CONTEXT_WINDOW=16
+ALERT_COOLDOWN_MINUTES=15
+STRATEGY_TIMEFRAME=1h
+LOG_LEVEL=INFO
+LOG_FILE=logs/bot.log
+STATUS_LOG_FILE=logs/status.log
+CROSS_LOG_FILE=logs/cruces.log
 ```
 
 Para varios chats:
@@ -92,6 +99,28 @@ Ver los logs:
 
 ```bash
 docker compose logs -f bot
+```
+
+Los logs también se guardan en `logs/bot.log` (montado desde el contenedor y rotado a 5 MB con 5 copias). Para verlos directamente en el host:
+
+```bash
+tail -f logs/bot.log
+```
+
+Además hay dos logs con archivo propio (las mismas líneas siguen apareciendo en `bot.log` y en `docker compose logs`):
+
+- `logs/status.log` (`STATUS_LOG_FILE`): una línea por cada vela cerrada de la temporalidad elegida (1h o 15m) con proveedor, precio, RSI, EMA, cantidad de velas continuas, Volume Profile (POC, VAL, VAH, HVN) y los toques de HVN y divergencias que siguen esperando confirmación.
+- `logs/cruces.log` (`CROSS_LOG_FILE`): una línea por cada cruce del cierre de la vela con la EMA, con dirección, precio, EMA y RSI, y si generó señal (`señal COMPRA`/`señal VENTA`) o por qué no (sin Volume Profile, o qué contextos estaban pendientes).
+
+```text
+2026-11-27 15:00:02,114 vela 1h | cierre 2026-11-27 15:00 UTC | proveedor bitget | precio 91,234.50 | RSI(14) 54.32 | EMA(15) 91,100.20 | velas 1h 240 | POC 90,000.00 | VAL 89,000.00 | VAH 92,000.00 | HVN ... | pendientes: toques HVN bajista; divergencias ninguna
+2026-11-27 15:00:02,115 cruce alcista EMA(15) 1h | cierre 2026-11-27 15:00 UTC | precio 91,234.50 | EMA 91,100.20 | RSI 54.32 | sin señal; pendientes: toques HVN bajista; divergencias ninguna
+```
+
+Ambos rotan igual que `bot.log`; dejar la variable vacía desactiva ese archivo.
+
+```bash
+tail -f logs/status.log logs/cruces.log
 ```
 
 ### 5. Probar el bot
@@ -126,40 +155,61 @@ El bot únicamente genera alertas informativas. No ejecuta operaciones de compra
 
 ## Estrategia de alertas
 
-La estrategia evalúa únicamente velas cerradas de 1h y envía tres tipos de mensaje:
+La estrategia evalúa únicamente velas cerradas de la temporalidad elegida, 1h (por defecto) o 15m, y envía tres tipos de mensaje:
 
-1. **Toque de HVN:** aviso cuando el precio toca uno de los cinco HVN, indicando si llega desde arriba (posible soporte) o desde abajo (posible resistencia).
-2. **Divergencia RSI:** aviso cuando se confirma una divergencia alcista o bajista del RSI en 1h.
-3. **Alerta final:** una sola señal cuando un toque de HVN y una divergencia de la misma dirección ocurren dentro de una ventana de 16 velas 1h y una vela cerrada de 1h cruza la EMA de 15 períodos en esa dirección.
+1. **Toque de HVN:** aviso cuando el cuerpo de una vela cerrada cruza uno de los HVN (hasta diez): abre por debajo y cierra en/por encima (vela alcista) o abre por encima y cierra en/por debajo (vela bajista). El aviso indica que el siguiente movimiento esperado es el contrario.
+2. **Divergencia RSI:** aviso cuando se confirma una divergencia alcista o bajista del RSI en esa temporalidad. Para la alerta final debe ir en el sentido contrario al toque de HVN.
+3. **Alerta final:** una sola señal cuando un toque de HVN, una divergencia RSI posterior en sentido contrario y un cruce de EMA(15) en ese mismo sentido se confirman dentro de la ventana configurada de velas. Un toque alcista busca confirmación bajista (`VENTA`); un toque bajista busca confirmación alcista (`COMPRA`).
 
-El toque de HVN y la divergencia son avisos informativos previos; la alerta final requiere las tres confirmaciones. La ventana de relación se configura con `SIGNAL_CONTEXT_WINDOW` (por defecto 16 velas de 1h).
+El toque de HVN y la divergencia son avisos informativos previos; la alerta final requiere las tres confirmaciones. La ventana de relación se configura con `SIGNAL_CONTEXT_WINDOW`.
+
+### Temporalidad: 1h o 15m
+
+Se elige con `STRATEGY_TIMEFRAME` en `.env` (`1h` por defecto, o `15m`) o sin reiniciar con `/temporalidad 15m` y `/temporalidad 1h`. La lógica es la misma en las dos; solo cambian las velas. Por eso todos los parámetros se cuentan en velas de la temporalidad elegida:
+
+| Parámetro | 1h | 15m |
+| --- | --- | --- |
+| RSI(14), EMA(15) | 14 h, 15 h | 3.5 h, 3.75 h |
+| `SIGNAL_CONTEXT_WINDOW=16` | 16 h | 4 h |
+| Histórico `VOLUME_PROFILE_WINDOW=240` | 10 días | 60 h |
+| Primera evaluación tras arrancar | 1–2 h | 15–30 min |
+
+El Volume Profile se sigue construyendo con velas 4h en ambos casos. Al cambiar de temporalidad se descartan los toques de HVN y divergencias pendientes, y el histórico de la nueva temporalidad se descarga por REST al cerrar su próxima vela. El cambio hecho con `/temporalidad` vive en memoria: al reiniciar, el bot vuelve al valor de `STRATEGY_TIMEFRAME`.
+
+En 15m conviene `ALERT_COOLDOWN_MINUTES` menor que 15 (por ejemplo 10): con 15, un aviso del mismo tipo en la vela siguiente llega justo a los 15 minutos y puede quedar silenciado por milisegundos.
+
+Cada toque de HVN detectado se registra en los logs con dirección, precio, hora de cierre y motivo, incluso si el aviso de Telegram está en cooldown o no hay token configurado. Estos registros se guardan en `logs/bot.log` y en la salida de Docker; la ruta se puede cambiar con `LOG_FILE` (vacío desactiva el archivo). Si el archivo no se puede abrir (por ejemplo, porque Docker creó `logs/` como `root` y el bot se ejecuta fuera del contenedor), el bot sigue funcionando y registra solo en consola; para recuperar el archivo ejecuta `sudo chown -R $USER: logs`.
 
 ### Detector de divergencias RSI
 
 El detector es un port determinista del indicador de TradingView incluido en `docs/RSI_Indicator_code_from_tv.txt`:
 
-- RSI de Wilder de 14 períodos sobre cierres de 1h.
+- RSI de Wilder de 14 períodos sobre cierres de la temporalidad elegida.
+- Histórico completo desde el arranque: al cerrar la primera vela completa, y después de cualquier vela perdida, el bot descarga por REST las últimas `VOLUME_PROFILE_WINDOW` velas de la temporalidad elegida (240 por defecto). Así el RSI coincide con el de TradingView desde el primer cálculo y la primera evaluación llega entre 1 y 2 velas después de arrancar. Los toques de HVN y divergencias anteriores al arranque no se reconstruyen, para no usar el perfil con datos de esas mismas velas.
 - Pivotes RSI estrictos con 5 velas a la izquierda y 3 a la derecha; el pivote solo existe cuando las 3 velas derechas ya cerraron.
 - Extremo de precio alrededor del pivote con tolerancia de 2 velas.
 - Filtros `strict` (por defecto): RSI en zona 35/65, al menos 5 puntos de divergencia RSI y 0.5 ATR de recorrido de precio.
 - Filtros `normal`: RSI en zona 40/60, al menos 3 puntos y 0.25 ATR.
 - La línea RSI entre los dos pivotes no debe ser atravesada por un RSI intermedio en contra de la divergencia.
 - Los pivotes deben estar separados por 5 a 60 velas; se conservan los últimos 5 de cada lado.
-- Con `RSI_DIVERGENCE_WAIT_CONFIRMATION=true` (por defecto), la divergencia solo se publica cuando una vela cerrada de 1h cierra por encima del máximo (alcista) o por debajo del mínimo (bajista) formado desde el segundo pivote, dentro de 10 velas. El setup se cancela si el precio cierra al otro lado del segundo pivote.
+- Con `RSI_DIVERGENCE_WAIT_CONFIRMATION=true` (por defecto), la divergencia solo se publica cuando una vela cerrada cierra por encima del máximo (alcista) o por debajo del mínimo (bajista) formado desde el segundo pivote, dentro de 10 velas. El setup se cancela si el precio cierra al otro lado del segundo pivote.
 - Cooldown del detector: 15 velas para `strict` y 10 para `normal`.
 
 `RSI_DIVERGENCE_WAIT_CONFIRMATION=false` publica la divergencia al confirmarse el segundo pivote, sin esperar el cierre de ruptura. En ambos casos el aviso es informativo y la alerta final sigue exigiendo el toque de HVN y el cruce de EMA(15). Si hay señales alcistas y bajistas en la misma vela, o faltan datos, no se publica ninguna.
 
-El Volume Profile utiliza 500 filas, un área de valor del 70% y velas 4h cerradas desde el punto inicial definido. Como no se usa footprint, el volumen de cada vela 4h se reparte uniformemente entre las filas cubiertas por su rango low-high, igual que el fallback del indicador de referencia (`docs/VP_indicator.txt`). El área de valor crece de forma contigua desde el POC hacia la fila vecina con más volumen (empate hacia arriba); los 5 HVN son las filas con más volumen. El perfil se amplía al cerrar cada nueva vela 4h. No se usan datos privados del exchange.
+El Volume Profile utiliza 500 filas, un área de valor del 70% y velas 4h cerradas desde el punto inicial definido. Como no se usa footprint, el volumen de cada vela 4h se reparte uniformemente entre las filas cubiertas por su rango low-high, igual que el fallback del indicador de referencia (`docs/VP_indicator.txt`). El área de valor crece de forma contigua desde el POC hacia la fila vecina con más volumen (empate hacia arriba); los HVN son los picos del perfil (filas con más volumen que sus vecinas; una meseta cuenta una vez, en su centro): se calcula la media de volumen de todos los picos y solo se usan los que la superan, como máximo los 10 más grandes (`VOLUME_PROFILE_HVN_COUNT`). Por eso puede haber menos de 10 HVN. El perfil se amplía al cerrar cada nueva vela 4h. No se usan datos privados del exchange.
 
 Al ejecutar `/define`, el bot descarga las velas 4h históricas desde esa fecha hasta la última vela cerrada disponible. El punto anterior se sobrescribe completamente. Después, cada nueva vela 4h cerrada se agrega al perfil y este se recalcula hacia la derecha. La hora se interpreta según `TIMEZONE` (por defecto `America/Lima`, UTC−5).
 
 ## Comandos
 
 - `/start`: registra el chat y muestra ayuda.
-- `/status`: proveedor, símbolo, último precio, inicio del perfil, 5 HVN, POC, VAL y VAH.
+- `/status`: proveedor, símbolo, temporalidad de las alertas, último precio, inicio del perfil, hasta 10 HVN, POC, VAL y VAH.
 - `/last`: última señal final calculada.
 - `/define HH:MM DD/MM/YY`: define o reemplaza el inicio del Volume Profile usando velas 4h. Ejemplo: `/define 22:00 26/10/26`.
+- `/temporalidad [1h|15m]`: sin argumento muestra la temporalidad de las alertas; con argumento la cambia. Ejemplo: `/temporalidad 15m`.
+
+`/define` y el cambio con `/temporalidad` solo funcionan desde los chats listados en `TELEGRAM_CHAT_IDS`; si la variable está vacía, quedan deshabilitados.
 
 El bot no solicita ni usa API keys de exchange y no ejecuta órdenes.
 

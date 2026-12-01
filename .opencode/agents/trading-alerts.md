@@ -13,7 +13,7 @@ Construir y mantener una aplicación Python 3.12 que:
 - Consuma datos públicos en tiempo real, sin API keys privadas.
 - Use Bitget como proveedor preferido mediante su WebSocket público.
 - Use Binance como fallback configurable o automático.
-- Construya velas cerradas de 15m, 30m, 1h y 4h a partir de datos de 1m.
+- Construya velas cerradas de 1h y 4h a partir de datos de 1m.
 - Calcule RSI y Volume Profile con POC, VAH y VAL.
 - Calcule EMA(15) sobre velas de 1h.
 - Use un Volume Profile de 500 filas, área de valor del 70%, actualización cada 4h y solo los 5 HVN de mayor volumen.

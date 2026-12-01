@@ -226,7 +226,44 @@ def test_volume_profile_has_ordered_value_area():
     profile = volume_profile(candle_data, rows=10, value_area_percent=70, hvn_count=5)
     assert profile is not None
     assert profile.val <= profile.poc <= profile.vah
-    assert len(profile.hvns) == 5
+    assert 1 <= len(profile.hvns) <= 5
+
+
+def profile_from_rows(volumes: list[float], hvn_count: int = 10):
+    """A 0-10 range split into 10 rows of size 1, with each volume placed in its own row."""
+    candle_data = [Candle(0, 5.0, 10.0, 0.0, 5.0, 0.0)] + [
+        Candle(row + 1, row + 0.2, row + 0.5, row + 0.0, row + 0.3, volume)
+        for row, volume in enumerate(volumes)
+        if volume
+    ]
+    return volume_profile(candle_data, rows=10, value_area_percent=70, hvn_count=hvn_count)
+
+
+def test_hvns_are_volume_peaks_above_the_peak_average():
+    # Peaks at rows 1 and 4 (9 each) and row 7 (2); the average peak is 6.67.
+    profile = profile_from_rows([0, 9, 8, 0, 9, 8, 0, 2, 0, 0])
+
+    # Neither the shoulders (rows 2 and 5) nor the small peak (row 7) count.
+    assert sorted(profile.hvns) == pytest.approx([1.5, 4.5])
+
+
+def test_hvns_keep_only_the_largest_peaks():
+    # Peaks 10, 9, 8 and 2 (average 7.25); row 2 is a shoulder of the first one.
+    profile = profile_from_rows([0, 10, 9.5, 0, 9, 0, 8, 0, 2, 0], hvn_count=2)
+
+    assert profile.hvns == pytest.approx((1.5, 4.5))
+
+
+def test_flat_hvn_top_counts_once_at_its_centre():
+    profile = profile_from_rows([0, 5, 5, 5, 0, 2, 0, 0, 0, 0])
+
+    assert profile.hvns == pytest.approx((2.5,))
+
+
+def test_profile_without_volume_uses_the_poc_as_hvn():
+    profile = volume_profile([Candle(0, 5.0, 10.0, 0.0, 5.0, 0.0)], rows=10, hvn_count=5)
+
+    assert profile.hvns == (profile.poc,)
 
 
 def test_volume_profile_spreads_candle_volume_over_its_range():
@@ -259,3 +296,4 @@ def test_profile_description_reports_four_hour_candles():
     state.replace(0, candles(2))
 
     assert "velas 4h: 2" in state.description("UTC")
+    assert "HVN: hasta 5" in state.description("UTC")

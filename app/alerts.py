@@ -3,6 +3,7 @@ import time
 from datetime import datetime, timezone
 
 from telegram import Bot
+from telegram.error import TelegramError
 
 from .models import MarketEvent, Signal
 
@@ -26,7 +27,7 @@ class AlertService:
             f"Cierre: `{timestamp}`\n"
             f"Precio: `{signal.price:,.2f}`\nRSI: `{signal.rsi:.2f}`\n"
             f"POC: `{signal.profile.poc:,.2f}` | VAL: `{signal.profile.val:,.2f}` | VAH: `{signal.profile.vah:,.2f}`\n"
-            f"EMA confirmada en cierre 1h: `{signal.ema:,.2f}`\n"
+            f"EMA confirmada en cierre {signal.timeframe}: `{signal.ema:,.2f}`\n"
             f"Divergencia RSI: `{signal.divergence}`\nMotivo: {signal.reason}\n\n_Solo alerta informativa; no ejecuta operaciones._"
         )
         await self._deliver(key, text)
@@ -57,4 +58,8 @@ class AlertService:
             LOGGER.info("Alerta sin Telegram: %s", text.replace("*", ""))
             return
         for chat_id in self.chat_ids:
-            await self.bot.send_message(chat_id=chat_id, text=text, parse_mode="Markdown")
+            # A Telegram failure must not stop the market loop or the other chats.
+            try:
+                await self.bot.send_message(chat_id=chat_id, text=text, parse_mode="Markdown")
+            except TelegramError as exc:
+                LOGGER.error("No se pudo enviar la alerta al chat %s: %s", chat_id, exc)

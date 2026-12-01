@@ -3,14 +3,14 @@
 > **Estado:** propuesta inicial — octubre de 2026  
 > **Implementación actual:** solo alertas informativas; no ejecuta órdenes ni usa claves privadas.
 >
-> **Objetivo:** generar señales y, opcionalmente, ejecutar operaciones sobre BTC/USDT usando Volume Profile y RSI en 15 minutos, 30 minutos y 1 hora.
+> **Objetivo:** generar señales y, opcionalmente, ejecutar operaciones sobre BTC/USDT usando Volume Profile con velas de 4h y RSI/EMA en 1h.
 
 ## 1. Alcance y objetivos
 
 El bot debe:
 
 1. Recibir datos de mercado en tiempo casi real.
-2. Construir velas de 15m, 30m, 1h y 4h.
+2. Construir velas de 1h y 4h.
 3. Calcular Volume Profile por rangos de precio y RSI por temporalidad.
 4. Generar señales explicables (no solamente `BUY`/`SELL`).
 5. Enviar alertas, gráficos/resúmenes y estado por Telegram.
@@ -29,7 +29,7 @@ El bot debe:
 ### Datos
 
 - Símbolo inicial: `BTCUSDT` en mercado spot; elegir futuros solamente si se define claramente el riesgo de apalancamiento.
-- Temporalidades: 15m, 30m, 1h y 4h.
+- Temporalidades: 1h y 4h.
 - Historial mínimo: 500–1.000 velas por temporalidad para que los indicadores tengan contexto.
 - Para un Volume Profile más fiel, consumir trades/agregados (`price`, `quantity`, `timestamp`) y asignar cada operación a un intervalo de precio. Las velas OHLCV sirven para un MVP, pero su volumen queda distribuido de forma aproximada dentro de la vela.
 
@@ -37,14 +37,14 @@ El bot debe:
 
 - **RSI:** período 14 con Wilder/RMA; detectar divergencia alcista/bajista usando pivotes de 1h y evitar señales con velas incompletas.
 - **EMA:** período 15 aplicada al cierre de 1h; la confirmación ocurre únicamente cuando la vela 1h cierra cruzando la EMA.
-- **Volume Profile:** 500 filas, área de valor del 70%, actualización/ampliación cada 4 horas y únicamente los 5 HVN con mayor volumen. Sin footprint, el volumen de cada vela 4h se reparte uniformemente sobre su rango low-high y el área de valor crece de forma contigua desde el POC hacia la fila vecina más cargada (empate hacia arriba), como en `docs/VP_indicator.txt`.
+- **Volume Profile:** 500 filas, área de valor del 70%, actualización/ampliación cada 4 horas y como HVN los picos de volumen que superan la media de todos los picos, como máximo los 10 más grandes. Sin footprint, el volumen de cada vela 4h se reparte uniformemente sobre su rango low-high y el área de valor crece de forma contigua desde el POC hacia la fila vecina más cargada (empate hacia arriba), como en `docs/VP_indicator.txt`.
 - **Inicio configurable:** `/define HH:MM DD/MM/YY` descarga velas históricas 4h desde el punto indicado hasta la última vela cerrada. Un nuevo `/define` reemplaza el perfil anterior; después el perfil crece con cada nueva vela 4h cerrada.
-- Temporalidad de señal: la alerta final se evalúa en 1h y usa el perfil 4h como contexto; las velas de 15m y 30m se construyen para historial, pero no generan señales en la implementación actual.
+- Temporalidad de señal: la alerta final se evalúa en 1h y usa el perfil 4h como contexto.
 
 ### Ejemplo de regla inicial (para validar, no para asumir rentabilidad)
 
-- Compra: el precio toca un HVN llegando desde arriba (posible soporte) y aparece una divergencia alcista del RSI en 1h, ambas dentro de una ventana de 16 velas; después una vela 1h cierra por encima de EMA(15).
-- Venta: el precio toca un HVN llegando desde abajo (posible resistencia) y aparece una divergencia bajista del RSI en 1h, ambas dentro de una ventana de 16 velas; después una vela 1h cierra por debajo de EMA(15).
+- Compra: una vela 1h abre por encima de un HVN y cierra en/por debajo (toque bajista); después aparece una divergencia alcista del RSI en 1h y una vela 1h cierra por encima de EMA(15), dentro de la ventana configurada.
+- Venta: una vela 1h abre por debajo de un HVN y cierra en/por encima (toque alcista); después aparece una divergencia bajista del RSI en 1h y una vela 1h cierra por debajo de EMA(15), dentro de la ventana configurada.
 - No operar cuando el spread, la volatilidad o la calidad de los datos excedan límites configurados.
 
 Cada señal debe incluir: precio, temporalidad, POC/VAH/VAL, RSI, razón, stop-loss, take-profit, tamaño calculado y timestamp. Las reglas exactas deben probarse con backtesting y walk-forward; no se debe optimizar solamente para que el histórico “se vea bien”.

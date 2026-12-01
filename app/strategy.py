@@ -2,25 +2,56 @@ from dataclasses import dataclass
 
 from .indicators import ema, rsi, rsi_divergence
 from .models import Candle, MarketEvent, Profile, Signal
+from .timeframes import INTERVALS_MS
 
-ONE_HOUR_MS = 60 * 60 * 1000
+ONE_HOUR_MS = INTERVALS_MS["1h"]
 
 
-def detect_hvn_touch(candles: list[Candle], profile: Profile) -> tuple[str, str] | None:
-    """Detect a new touch on the latest closed 1h candle and report its approach direction."""
-    if len(candles) < 2 or candles[-1].timestamp - candles[-2].timestamp != ONE_HOUR_MS:
+def detect_hvn_touch(
+    candles: list[Candle], profile: Profile, interval_ms: int = ONE_HOUR_MS
+) -> tuple[str, str] | None:
+    """Detect a closed candle whose body crosses an HVN.
+
+    A bullish touch opens below the HVN and closes at or above it; a bearish
+    touch opens above and closes at or below it. The strategy then waits for
+    the opposite move to confirm.
+    """
+    if len(candles) < 2 or candles[-1].timestamp - candles[-2].timestamp != interval_ms:
         return None
-    previous, current = candles[-2], candles[-1]
-    tolerance = max(profile.row_size, current.close * 0.0002)
+    current = candles[-1]
     for hvn in profile.hvns:
-        if previous.close >= hvn and current.low <= hvn + tolerance:
-            return "alcista", f"toque de HVN {hvn:,.2f} desde arriba (posible soporte)"
-        if previous.close <= hvn and current.high >= hvn - tolerance:
-            return "bajista", f"toque de HVN {hvn:,.2f} desde abajo (posible resistencia)"
+        if current.open < hvn <= current.close:
+            return (
+                "alcista",
+                f"toque de HVN {hvn:,.2f}: vela alcista que abrió debajo y cerró en/sobre el HVN "
+                "(siguiente movimiento esperado: bajista)",
+            )
+        if current.open > hvn >= current.close:
+            return (
+                "bajista",
+                f"toque de HVN {hvn:,.2f}: vela bajista que abrió encima y cerró en/bajo el HVN "
+                "(siguiente movimiento esperado: alcista)",
+            )
     return None
 
 
-def _ema_cross(candles: list[Candle], period: int) -> tuple[str, float] | None:
+def _next_direction(touch_direction: str) -> str:
+    """The confirming move after an HVN touch must go the other way."""
+    return "bajista" if touch_direction == "alcista" else "alcista"
+
+
+def continuous_tail(candles: list[Candle], interval_ms: int = ONE_HOUR_MS) -> list[Candle]:
+    """The latest candle plus the candles that precede it without gaps."""
+    continuous = [candles[-1]]
+    for candle in reversed(candles[:-1]):
+        if continuous[0].timestamp - candle.timestamp != interval_ms:
+            break
+        continuous.insert(0, candle)
+    return continuous
+
+
+def ema_cross(candles: list[Candle], period: int) -> tuple[str, float] | None:
+    """Direction and EMA value when the last close crosses the EMA."""
     if len(candles) < period + 2:
         return None
     closes = [candle.close for candle in candles]
@@ -48,7 +79,7 @@ class _PendingEvent:
 
 
 class StrategyState:
-    """Track 1h HVN/divergence events and emit one final alert after the EMA confirmation."""
+    """Track HVN/divergence events on one timeframe and confirm the move opposite the HVN touch."""
 
     def __init__(
         self,
@@ -57,16 +88,29 @@ class StrategyState:
         context_window: int = 16,
         divergence_quality: str = "strict",
         divergence_wait_confirmation: bool = True,
+        timeframe: str = "1h",
     ):
         self.period = period
         self.ema_period = ema_period
         self.context_window = context_window
         self.divergence_quality = divergence_quality
         self.divergence_wait_confirmation = divergence_wait_confirmation
+        self.timeframe = timeframe
+        self.interval_ms = INTERVALS_MS[timeframe]
         self._last_bar_timestamp: int | None = None
         self._bar_index = -1
         self._pending_hvn: list[_PendingEvent] = []
         self._pending_divergences: list[_PendingEvent] = []
+
+    @property
+    def pending_hvn(self) -> tuple[str, ...]:
+        """Directions of the HVN touches still waiting for divergence and EMA cross."""
+        return tuple(event.direction for event in self._pending_hvn)
+
+    @property
+    def pending_divergences(self) -> tuple[str, ...]:
+        """Directions of the divergences still waiting for an EMA cross."""
+        return tuple(event.direction for event in self._pending_divergences)
 
     def reset(self) -> None:
         """Discard pending contexts after the profile is replaced."""
@@ -75,16 +119,16 @@ class StrategyState:
         self._pending_hvn.clear()
         self._pending_divergences.clear()
 
-    def update(self, candles_1h: list[Candle], profile: Profile) -> StrategyUpdate:
-        if len(candles_1h) < 2:
+    def update(self, candles: list[Candle], profile: Profile) -> StrategyUpdate:
+        if len(candles) < 2:
             return StrategyUpdate()
-        current = candles_1h[-1]
+        current = candles[-1]
         if self._last_bar_timestamp is not None and current.timestamp <= self._last_bar_timestamp:
             return StrategyUpdate()
 
         if (
             self._last_bar_timestamp is not None
-            and current.timestamp - self._last_bar_timestamp != ONE_HOUR_MS
+            and current.timestamp - self._last_bar_timestamp != self.interval_ms
         ):
             self._pending_hvn.clear()
             self._pending_divergences.clear()
@@ -101,21 +145,17 @@ class StrategyState:
         ]
 
         # Use only the continuous tail so gaps never become implicit signal data.
-        continuous = [candles_1h[-1]]
-        for candle in reversed(candles_1h[:-1]):
-            if continuous[0].timestamp - candle.timestamp != ONE_HOUR_MS:
-                break
-            continuous.insert(0, candle)
+        continuous = continuous_tail(candles, self.interval_ms)
 
         current_rsi = rsi([candle.close for candle in continuous], self.period)
         events: list[MarketEvent] = []
-        close_timestamp = current.timestamp + ONE_HOUR_MS
+        close_timestamp = current.timestamp + self.interval_ms
 
-        hvn_touch = detect_hvn_touch(continuous, profile)
+        hvn_touch = detect_hvn_touch(continuous, profile, interval_ms=self.interval_ms)
         if hvn_touch:
             direction, reason = hvn_touch
             self._pending_hvn.append(_PendingEvent(direction, reason, self._bar_index))
-            events.append(MarketEvent("hvn_touch", direction, "1h", current.close, current_rsi, profile, reason, close_timestamp))
+            events.append(MarketEvent("hvn_touch", direction, self.timeframe, current.close, current_rsi, profile, reason, close_timestamp))
 
         divergence = rsi_divergence(
             continuous,
@@ -124,20 +164,22 @@ class StrategyState:
             wait_confirmation=self.divergence_wait_confirmation,
         )
         if divergence:
-            reason = f"Divergencia RSI {divergence} confirmada en 1h"
+            reason = f"Divergencia RSI {divergence} confirmada en {self.timeframe}"
             self._pending_divergences.append(_PendingEvent(divergence, reason, self._bar_index))
-            events.append(MarketEvent("rsi_divergence", divergence, "1h", current.close, current_rsi, profile, reason, close_timestamp))
+            events.append(MarketEvent("rsi_divergence", divergence, self.timeframe, current.close, current_rsi, profile, reason, close_timestamp))
 
         signal = None
-        cross = _ema_cross(continuous, self.ema_period)
+        cross = ema_cross(continuous, self.ema_period)
         if cross:
             cross_direction, current_ema = cross
             matching_pairs = [
                 (hvn, divergence_event)
                 for hvn in self._pending_hvn
                 for divergence_event in self._pending_divergences
-                if hvn.direction == divergence_event.direction == cross_direction
-                and abs(hvn.bar_index - divergence_event.bar_index) <= self.context_window
+                if cross_direction == _next_direction(hvn.direction)
+                and divergence_event.direction == cross_direction
+                and divergence_event.bar_index > hvn.bar_index
+                and divergence_event.bar_index - hvn.bar_index <= self.context_window
             ]
             if matching_pairs:
                 hvn, divergence_event = max(
@@ -145,10 +187,10 @@ class StrategyState:
                     key=lambda pair: max(pair[0].bar_index, pair[1].bar_index),
                 )
                 direction_text = "COMPRA" if cross_direction == "alcista" else "VENTA"
-                reason = f"{hvn.reason}; {divergence_event.reason}; cruce EMA({self.ema_period}) 1h"
+                reason = f"{hvn.reason}; {divergence_event.reason}; cruce EMA({self.ema_period}) {self.timeframe}"
                 signal = Signal(
                     direction=direction_text,
-                    timeframe="1h",
+                    timeframe=self.timeframe,
                     price=current.close,
                     rsi=current_rsi or 0.0,
                     profile=profile,
@@ -158,10 +200,13 @@ class StrategyState:
                     divergence=divergence_event.direction,
                     context=hvn.reason,
                 )
-                # Consume matching-direction context so the same events cannot confirm twice.
-                self._pending_hvn = [event for event in self._pending_hvn if event.direction != cross_direction]
+                # Consume the touch and the confirming move so neither can confirm twice.
+                self._pending_hvn = [
+                    event for event in self._pending_hvn if event.direction != hvn.direction
+                ]
                 self._pending_divergences = [
-                    event for event in self._pending_divergences if event.direction != cross_direction
+                    event for event in self._pending_divergences
+                    if event.direction != cross_direction
                 ]
 
         return StrategyUpdate(tuple(events), signal)
