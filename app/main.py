@@ -18,7 +18,7 @@ from .profile import ProfileState, parse_define_datetime
 from .timeframes import MINUTE_MS, parse_strategy_timeframe
 
 
-TIMEFRAMES = (("15m", 15), ("1h", 60), ("4h", 240))
+TIMEFRAMES = (("5m", 5), ("15m", 15), ("1h", 60), ("4h", 240))
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DEDICATED_LOG_FORMAT = "%(asctime)s %(message)s"
 
@@ -169,7 +169,7 @@ async def run() -> None:
     async def choose_timeframe(args: list[str], chat_id: int | None) -> str:
         current = active["strategy"].timeframe
         if not args:
-            return f"Temporalidad de las alertas: {current}. Cámbiala con /temporalidad 1h o /temporalidad 15m."
+            return f"Temporalidad de las alertas: {current}. Cámbiala con /temporalidad 1h, /temporalidad 15m o /temporalidad 5m."
         if not config.chat_ids:
             return "Configura TELEGRAM_CHAT_IDS para poder usar /temporalidad."
         if not can_define_profile(chat_id, config.chat_ids):

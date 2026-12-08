@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Proyecto
 
-Bot de **solo alertas** para BTC/USDT en Telegram (Python 3.12, `aiohttp`, `python-telegram-bot`, `python-dotenv`). Consume datos públicos de Bitget (preferido) o Binance (fallback), evalúa una estrategia HVN + divergencia RSI + cruce EMA sobre velas cerradas de 1h o 15m, y usa un Volume Profile construido con velas 4h. El README (en español) es la documentación operativa; `docs/plan-bot-trading-telegram.md` es la propuesta inicial e incluye fases de trading que **no** forman parte del alcance.
+Bot de **solo alertas** para BTC/USDT en Telegram (Python 3.12, `aiohttp`, `python-telegram-bot`, `python-dotenv`). Consume datos públicos de Bitget (preferido) o Binance (fallback), evalúa una estrategia HVN + divergencia RSI + cruce EMA sobre velas cerradas de 1h, 15m o 5m, y usa un Volume Profile construido con velas 4h. El README (en español) es la documentación operativa; `docs/plan-bot-trading-telegram.md` es la propuesta inicial e incluye fases de trading que **no** forman parte del alcance.
 
 Textos para el usuario (Telegram, logs, README) en español; identificadores y comentarios del código en inglés.
 
@@ -44,17 +44,17 @@ python -m app                       # local, fuera de Docker
 Flujo en `app/main.py:run()`, un solo proceso asíncrono:
 
 1. **Datos** (`app/market.py`): `MarketStream.candles()` emite velas 1m cerradas por WebSocket. Bitget exige un `"ping"` de texto cada ~25 s (los pings de protocolo no cuentan; sin él cierra a los ~130 s). Ante un error de red el stream cambia a Binance de forma permanente.
-2. **Agregación** (`app/candles.py`): un `CandleAggregator` por temporalidad (`TIMEFRAMES` = 15m, 1h, 4h) construye velas a partir de las de 1m, tolera hasta un 10 % de minutos faltantes y descarta el bucket parcial del arranque.
+2. **Agregación** (`app/candles.py`): un `CandleAggregator` por temporalidad (`TIMEFRAMES` = 5m, 15m, 1h, 4h) construye velas a partir de las de 1m, tolera hasta un 10 % de minutos faltantes (redondeado hacia abajo: ninguno en 5m) y descarta el bucket parcial del arranque.
 3. **Histórico**: al cerrar una vela de la temporalidad activa, `extend_history` la añade; si el histórico está vacío o hay un hueco, recarga por REST (`MarketStream.history`) las últimas `VOLUME_PROFILE_WINDOW` velas, para que el RSI coincida con TradingView desde la primera evaluación.
 4. **Estrategia** (`app/strategy.py`, pura y sin efectos): `StrategyState.update()` trabaja sobre la cola continua de velas.
-   - Un toque de HVN es una vela cuyo cuerpo cruza un HVN. El toque alcista espera un movimiento bajista, y viceversa.
+   - Un toque de HVN se mide con la mecha y según el color de la vela (`detect_hvn_touch`): una vela alcista que abre por debajo de un HVN y cuyo máximo llega a él, o una bajista que abre por encima y cuyo mínimo llega a él. El cierre puede quedar a cualquier lado, y las mechas en contra del color no cuentan. El toque alcista espera un movimiento bajista, y viceversa.
    - Después debe llegar una divergencia RSI en la dirección esperada y luego un cruce del cierre con EMA(15) en esa misma dirección, todo dentro de `SIGNAL_CONTEXT_WINDOW` velas. Entonces se genera la `Signal` (`COMPRA` o `VENTA`).
    - El toque y la divergencia también se envían como avisos parciales (`MarketEvent`). Los contextos pendientes se consumen una sola vez.
 5. **Orden anti look-ahead**: la vela de la estrategia se evalúa con el perfil vigente *antes* de aplicar la vela 4h que cierra en el mismo instante; el refresco del perfil se aplica después.
 6. **Logs dedicados** (`app/journal.py`): `log_closed_candle` escribe en los loggers `app.status` (una línea por vela evaluada) y `app.cruces` (cada cruce EMA, con señal o con el motivo de que no la haya). Esas líneas también se propagan a `bot.log` y a la consola. Si `logs/` no se puede escribir, el log a archivo cae a solo consola.
 7. **Alertas** (`app/alerts.py`): cooldown por clave `tipo:dirección:temporalidad`. Los errores de Telegram se capturan por chat para que el bucle nunca se caiga.
 
-**Temporalidad** (`app/timeframes.py`): `STRATEGY_TIMEFRAME` (`1h` o `15m`) fija el valor inicial; `/temporalidad` lo cambia en caliente reemplazando el `StrategyState` completo (`active["strategy"]`), así los contextos pendientes nunca mezclan temporalidades. Todos los parámetros se cuentan en velas de la temporalidad activa.
+**Temporalidad** (`app/timeframes.py`): `STRATEGY_TIMEFRAME` (`1h`, `15m` o `5m`) fija el valor inicial; `/temporalidad` lo cambia en caliente reemplazando el `StrategyState` completo (`active["strategy"]`), así los contextos pendientes nunca mezclan temporalidades. Todos los parámetros se cuentan en velas de la temporalidad activa.
 
 **Volume Profile** (`app/profile.py`, `app/indicators/volume_profile.py`):
 - `/define HH:MM DD/MM/YY` (en `TIMEZONE`, por defecto `America/Lima`) carga velas 4h cerradas por REST y reemplaza el perfil solo si la descarga es válida. Después el perfil crece con cada vela 4h cerrada.
@@ -68,7 +68,7 @@ Flujo en `app/main.py:run()`, un solo proceso asíncrono:
 
 ## Particularidades de las APIs (verificadas en vivo)
 
-- Bitget REST: las granularidades son en minúsculas (`1h`, `4h`; `4H` devuelve el error 400171) y 15 minutos es `15min` (rechaza `15m`). Binance usa `15m` (rechaza `15min`). El mapeo está en `BITGET_GRANULARITIES`.
+- Bitget REST: las granularidades son en minúsculas (`1h`, `4h`; `4H` devuelve el error 400171) y los minutos se escriben `5min`/`15min` (rechaza `5m`/`15m`). Binance usa `5m`/`15m` (rechaza `5min`/`15min`). El mapeo está en `BITGET_GRANULARITIES`.
 - Bitget: usa `/history-candles` (requiere `endTime` y `limit` ≤ 200, y devuelve velas ya cerradas en `endTime`), paginando hacia atrás con `end = oldest`. `/candles` devuelve vacío sin error más allá de ~8 meses.
 - Binance `klines` incluye la vela en curso; `_closed()` la filtra.
 - `MarketStream.history()` cambia de Bitget a Binance ante `NETWORK_ERRORS`. Un timeframe desconocido lanza `ValueError` antes del `try`, para que un bug no parezca una caída de Bitget.

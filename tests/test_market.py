@@ -8,10 +8,11 @@ from app.market import FOUR_HOURS_MS, MarketStream
 
 ONE_HOUR_MS = 60 * 60 * 1000
 FIFTEEN_MINUTES_MS = 15 * 60 * 1000
-# Each exchange names the 15-minute interval its own way (checked on both APIs, 2026-12-01):
-# Bitget rejects "15m" with 400171 and Binance rejects "15min" with -1120.
-BITGET_GRANULARITIES = {"15min": FIFTEEN_MINUTES_MS, "1h": ONE_HOUR_MS, "4h": FOUR_HOURS_MS}
-BINANCE_INTERVALS = {"15m": FIFTEEN_MINUTES_MS, "1h": ONE_HOUR_MS, "4h": FOUR_HOURS_MS}
+FIVE_MINUTES_MS = 5 * 60 * 1000
+# Each exchange names the minute intervals its own way (checked on both APIs, 2026-12-01 and 2026-12-03):
+# Bitget rejects "15m"/"5m" with 400171 and Binance rejects "15min"/"5min" with -1120.
+BITGET_GRANULARITIES = {"5min": FIVE_MINUTES_MS, "15min": FIFTEEN_MINUTES_MS, "1h": ONE_HOUR_MS, "4h": FOUR_HOURS_MS}
+BINANCE_INTERVALS = {"5m": FIVE_MINUTES_MS, "15m": FIFTEEN_MINUTES_MS, "1h": ONE_HOUR_MS, "4h": FOUR_HOURS_MS}
 NOW_MS = 2_000 * FOUR_HOURS_MS
 
 
@@ -183,6 +184,32 @@ def test_binance_fifteen_minute_history_uses_binance_interval_name(monkeypatch):
 
     assert len(candles) == 240
     assert candles[-1].timestamp == NOW_MS - FIFTEEN_MINUTES_MS
+
+
+def test_bitget_five_minute_history_uses_bitget_granularity_name(monkeypatch):
+    timestamps = [index * FIVE_MINUTES_MS for index in range(95_000, 96_000)]
+    monkeypatch.setattr(market, "_now_ms", lambda: NOW_MS)
+    monkeypatch.setattr(market.aiohttp, "ClientSession", lambda: FakeBitgetRest(timestamps))
+    stream = MarketStream("bitget", "BTCUSDT")
+
+    candles = asyncio.run(stream.history(NOW_MS - 240 * FIVE_MINUTES_MS, "5m"))
+
+    assert stream.provider == "bitget"
+    assert len(candles) == 240
+    assert candles[-1].timestamp == NOW_MS - FIVE_MINUTES_MS
+
+
+def test_binance_five_minute_history_uses_binance_interval_name(monkeypatch):
+    # The candle opening at NOW_MS is still in progress and must be left out.
+    timestamps = [index * FIVE_MINUTES_MS for index in range(95_000, 96_001)]
+    monkeypatch.setattr(market, "_now_ms", lambda: NOW_MS)
+    monkeypatch.setattr(market.aiohttp, "ClientSession", lambda: FakeBinanceRest(timestamps))
+    stream = MarketStream("binance", "BTCUSDT")
+
+    candles = asyncio.run(stream.history(NOW_MS - 240 * FIVE_MINUTES_MS, "5m"))
+
+    assert len(candles) == 240
+    assert candles[-1].timestamp == NOW_MS - FIVE_MINUTES_MS
 
 
 class FakeMessage:

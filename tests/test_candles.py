@@ -4,8 +4,8 @@ from app.market import FOUR_HOURS_MS, _closed
 from app.models import Candle
 
 
-def test_fifteen_minute_one_hour_and_four_hour_timeframes_are_aggregated():
-    assert TIMEFRAMES == (("15m", 15), ("1h", 60), ("4h", 240))
+def test_five_minute_fifteen_minute_one_hour_and_four_hour_timeframes_are_aggregated():
+    assert TIMEFRAMES == (("5m", 5), ("15m", 15), ("1h", 60), ("4h", 240))
 
 
 def test_aggregate_four_hour_candle_from_240_minutes():

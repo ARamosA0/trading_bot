@@ -43,8 +43,8 @@ El bot debe:
 
 ### Ejemplo de regla inicial (para validar, no para asumir rentabilidad)
 
-- Compra: una vela 1h abre por encima de un HVN y cierra en/por debajo (toque bajista); después aparece una divergencia alcista del RSI en 1h y una vela 1h cierra por encima de EMA(15), dentro de la ventana configurada.
-- Venta: una vela 1h abre por debajo de un HVN y cierra en/por encima (toque alcista); después aparece una divergencia bajista del RSI en 1h y una vela 1h cierra por debajo de EMA(15), dentro de la ventana configurada.
+- Compra: una vela bajista de 1h abre por encima de un HVN y su mínimo llega a él o lo perfora (toque bajista); después aparece una divergencia alcista del RSI en 1h y una vela 1h cierra por encima de EMA(15), dentro de la ventana configurada.
+- Venta: una vela alcista de 1h abre por debajo de un HVN y su máximo llega a él o lo supera (toque alcista); después aparece una divergencia bajista del RSI en 1h y una vela 1h cierra por debajo de EMA(15), dentro de la ventana configurada.
 - No operar cuando el spread, la volatilidad o la calidad de los datos excedan límites configurados.
 
 Cada señal debe incluir: precio, temporalidad, POC/VAH/VAL, RSI, razón, stop-loss, take-profit, tamaño calculado y timestamp. Las reglas exactas deben probarse con backtesting y walk-forward; no se debe optimizar solamente para que el histórico “se vea bien”.

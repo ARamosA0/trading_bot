@@ -1,6 +1,6 @@
 # BTC/USDT Telegram Alerts
 
-Bot de alertas (sin trading) que consume datos públicos de Bitget, detecta toques de HVN y divergencias RSI en velas de 1h o 15m (a elegir), confirma con EMA en esa misma temporalidad y calcula el Volume Profile con velas de 4h. Si Bitget no está disponible, se puede seleccionar Binance con `MARKET_PROVIDER=binance`.
+Bot de alertas (sin trading) que consume datos públicos de Bitget, detecta toques de HVN y divergencias RSI en velas de 1h, 15m o 5m (a elegir), confirma con EMA en esa misma temporalidad y calcula el Volume Profile con velas de 4h. Si Bitget no está disponible, se puede seleccionar Binance con `MARKET_PROVIDER=binance`.
 
 ## Agente de OpenCode
 
@@ -109,7 +109,7 @@ tail -f logs/bot.log
 
 Además hay dos logs con archivo propio (las mismas líneas siguen apareciendo en `bot.log` y en `docker compose logs`):
 
-- `logs/status.log` (`STATUS_LOG_FILE`): una línea por cada vela cerrada de la temporalidad elegida (1h o 15m) con proveedor, precio, RSI, EMA, cantidad de velas continuas, Volume Profile (POC, VAL, VAH, HVN) y los toques de HVN y divergencias que siguen esperando confirmación.
+- `logs/status.log` (`STATUS_LOG_FILE`): una línea por cada vela cerrada de la temporalidad elegida (1h, 15m o 5m) con proveedor, precio, RSI, EMA, cantidad de velas continuas, Volume Profile (POC, VAL, VAH, HVN) y los toques de HVN y divergencias que siguen esperando confirmación.
 - `logs/cruces.log` (`CROSS_LOG_FILE`): una línea por cada cruce del cierre de la vela con la EMA, con dirección, precio, EMA y RSI, y si generó señal (`señal COMPRA`/`señal VENTA`) o por qué no (sin Volume Profile, o qué contextos estaban pendientes).
 
 ```text
@@ -155,28 +155,30 @@ El bot únicamente genera alertas informativas. No ejecuta operaciones de compra
 
 ## Estrategia de alertas
 
-La estrategia evalúa únicamente velas cerradas de la temporalidad elegida, 1h (por defecto) o 15m, y envía tres tipos de mensaje:
+La estrategia evalúa únicamente velas cerradas de la temporalidad elegida, 1h (por defecto), 15m o 5m, y envía tres tipos de mensaje:
 
-1. **Toque de HVN:** aviso cuando el cuerpo de una vela cerrada cruza uno de los HVN (hasta diez): abre por debajo y cierra en/por encima (vela alcista) o abre por encima y cierra en/por debajo (vela bajista). El aviso indica que el siguiente movimiento esperado es el contrario.
+1. **Toque de HVN:** aviso al cierre de una vela cuya mecha llega a uno de los HVN (hasta diez) en el sentido de su color: una vela alcista (cierre > apertura) que abre por debajo del HVN y cuyo máximo llega a él o lo supera, o una vela bajista (cierre < apertura) que abre por encima y cuyo mínimo llega a él o lo perfora. El cierre puede quedar a cualquier lado del HVN; una mecha en contra del color de la vela (por ejemplo, una vela bajista que abre por debajo y sube con la mecha hasta el HVN) y las velas doji no cuentan. El aviso indica que el siguiente movimiento esperado es el contrario.
 2. **Divergencia RSI:** aviso cuando se confirma una divergencia alcista o bajista del RSI en esa temporalidad. Para la alerta final debe ir en el sentido contrario al toque de HVN.
 3. **Alerta final:** una sola señal cuando un toque de HVN, una divergencia RSI posterior en sentido contrario y un cruce de EMA(15) en ese mismo sentido se confirman dentro de la ventana configurada de velas. Un toque alcista busca confirmación bajista (`VENTA`); un toque bajista busca confirmación alcista (`COMPRA`).
 
 El toque de HVN y la divergencia son avisos informativos previos; la alerta final requiere las tres confirmaciones. La ventana de relación se configura con `SIGNAL_CONTEXT_WINDOW`.
 
-### Temporalidad: 1h o 15m
+### Temporalidad: 1h, 15m o 5m
 
-Se elige con `STRATEGY_TIMEFRAME` en `.env` (`1h` por defecto, o `15m`) o sin reiniciar con `/temporalidad 15m` y `/temporalidad 1h`. La lógica es la misma en las dos; solo cambian las velas. Por eso todos los parámetros se cuentan en velas de la temporalidad elegida:
+Se elige con `STRATEGY_TIMEFRAME` en `.env` (`1h` por defecto, `15m` o `5m`) o sin reiniciar con `/temporalidad 1h`, `/temporalidad 15m` o `/temporalidad 5m`. La lógica es la misma en las tres; solo cambian las velas. Por eso todos los parámetros se cuentan en velas de la temporalidad elegida:
 
-| Parámetro | 1h | 15m |
-| --- | --- | --- |
-| RSI(14), EMA(15) | 14 h, 15 h | 3.5 h, 3.75 h |
-| `SIGNAL_CONTEXT_WINDOW=16` | 16 h | 4 h |
-| Histórico `VOLUME_PROFILE_WINDOW=240` | 10 días | 60 h |
-| Primera evaluación tras arrancar | 1–2 h | 15–30 min |
+| Parámetro | 1h | 15m | 5m |
+| --- | --- | --- | --- |
+| RSI(14), EMA(15) | 14 h, 15 h | 3.5 h, 3.75 h | 70 min, 75 min |
+| `SIGNAL_CONTEXT_WINDOW=16` | 16 h | 4 h | 80 min |
+| Histórico `VOLUME_PROFILE_WINDOW=240` | 10 días | 60 h | 20 h |
+| Primera evaluación tras arrancar | 1–2 h | 15–30 min | 5–10 min |
 
-El Volume Profile se sigue construyendo con velas 4h en ambos casos. Al cambiar de temporalidad se descartan los toques de HVN y divergencias pendientes, y el histórico de la nueva temporalidad se descarga por REST al cerrar su próxima vela. El cambio hecho con `/temporalidad` vive en memoria: al reiniciar, el bot vuelve al valor de `STRATEGY_TIMEFRAME`.
+El Volume Profile se sigue construyendo con velas 4h en todos los casos. Al cambiar de temporalidad se descartan los toques de HVN y divergencias pendientes, y el histórico de la nueva temporalidad se descarga por REST al cerrar su próxima vela. El cambio hecho con `/temporalidad` vive en memoria: al reiniciar, el bot vuelve al valor de `STRATEGY_TIMEFRAME`.
 
-En 15m conviene `ALERT_COOLDOWN_MINUTES` menor que 15 (por ejemplo 10): con 15, un aviso del mismo tipo en la vela siguiente llega justo a los 15 minutos y puede quedar silenciado por milisegundos.
+`ALERT_COOLDOWN_MINUTES` cuenta en minutos, no en velas. En 15m conviene un valor menor que 15 (por ejemplo 10): con 15, un aviso del mismo tipo en la vela siguiente llega justo a los 15 minutos y puede quedar silenciado por milisegundos. En 5m, con 15 se silencian los avisos del mismo tipo y dirección de las 2–3 velas siguientes; para recibirlos todos usa 4.
+
+Cada vela se construye con las velas de 1 minuto del WebSocket y tolera hasta un 10 % de minutos perdidos (por ejemplo, durante una reconexión): 6 en 1h, 1 en 15m y ninguno en 5m. Una vela con más minutos perdidos no se evalúa, y al cerrar la siguiente el histórico se recarga por REST.
 
 Cada toque de HVN detectado se registra en los logs con dirección, precio, hora de cierre y motivo, incluso si el aviso de Telegram está en cooldown o no hay token configurado. Estos registros se guardan en `logs/bot.log` y en la salida de Docker; la ruta se puede cambiar con `LOG_FILE` (vacío desactiva el archivo). Si el archivo no se puede abrir (por ejemplo, porque Docker creó `logs/` como `root` y el bot se ejecuta fuera del contenedor), el bot sigue funcionando y registra solo en consola; para recuperar el archivo ejecuta `sudo chown -R $USER: logs`.
 
@@ -207,7 +209,7 @@ Al ejecutar `/define`, el bot descarga las velas 4h históricas desde esa fecha 
 - `/status`: proveedor, símbolo, temporalidad de las alertas, último precio, inicio del perfil, hasta 10 HVN, POC, VAL y VAH.
 - `/last`: última señal final calculada.
 - `/define HH:MM DD/MM/YY`: define o reemplaza el inicio del Volume Profile usando velas 4h. Ejemplo: `/define 22:00 26/10/26`.
-- `/temporalidad [1h|15m]`: sin argumento muestra la temporalidad de las alertas; con argumento la cambia. Ejemplo: `/temporalidad 15m`.
+- `/temporalidad [1h|15m|5m]`: sin argumento muestra la temporalidad de las alertas; con argumento la cambia. Ejemplo: `/temporalidad 5m`.
 
 `/define` y el cambio con `/temporalidad` solo funcionan desde los chats listados en `TELEGRAM_CHAT_IDS`; si la variable está vacía, quedan deshabilitados.
 

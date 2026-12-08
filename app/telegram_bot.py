@@ -14,7 +14,7 @@ def build_application(
             await update.effective_message.reply_text(
                 "Bot activo. Usa /status para ver el proveedor y el Volume Profile 4h, "
                 "/last para la última señal, /define HH:MM DD/MM/YY para definir el perfil 4h "
-                "y /temporalidad 1h o 15m para elegir las velas de las alertas. "
+                "y /temporalidad 1h, 15m o 5m para elegir las velas de las alertas. "
                 "Las alertas se evalúan al cierre de cada vela de esa temporalidad: "
                 f"toque de HVN, divergencia RSI y confirmación EMA({ema_period})."
             )

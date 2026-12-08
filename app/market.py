@@ -11,8 +11,8 @@ from .timeframes import INTERVALS_MS
 LOGGER = logging.getLogger(__name__)
 ONE_HOUR_MS = INTERVALS_MS["1h"]
 FOUR_HOURS_MS = INTERVALS_MS["4h"]
-# Binance uses the bot's names; Bitget rejects "15m" and wants "15min".
-BITGET_GRANULARITIES = {"15m": "15min"}
+# Binance uses the bot's names; Bitget rejects "15m"/"5m" and wants "15min"/"5min".
+BITGET_GRANULARITIES = {"15m": "15min", "5m": "5min"}
 BITGET_PING_SECONDS = 25
 # Failures of the exchange connection or of its payloads; callers degrade instead of crashing.
 NETWORK_ERRORS = (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError, KeyError, ValueError)
@@ -45,7 +45,7 @@ class MarketStream:
         return await self.history(start_ms, "4h")
 
     async def history(self, start_ms: int, timeframe: str) -> list[Candle]:
-        """Load closed `timeframe` candles ("15m", "1h" or "4h") from start_ms through the latest closed one."""
+        """Load closed `timeframe` candles ("5m", "15m", "1h" or "4h") from start_ms through the latest closed one."""
         if timeframe not in INTERVALS_MS:
             # Outside the try: a caller bug must not look like a Bitget outage.
             raise ValueError(f"timeframe no soportado: {timeframe}")

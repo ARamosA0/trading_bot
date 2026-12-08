@@ -10,26 +10,28 @@ ONE_HOUR_MS = INTERVALS_MS["1h"]
 def detect_hvn_touch(
     candles: list[Candle], profile: Profile, interval_ms: int = ONE_HOUR_MS
 ) -> tuple[str, str] | None:
-    """Detect a closed candle whose body crosses an HVN.
+    """Detect a closed candle whose wick reaches an HVN in the direction of its colour.
 
-    A bullish touch opens below the HVN and closes at or above it; a bearish
-    touch opens above and closes at or below it. The strategy then waits for
+    A bullish candle (close > open) touches an HVN when it opens below it and
+    its high reaches it; a bearish candle (close < open) when it opens above it
+    and its low reaches it. The close may end on either side, and a wick
+    against the candle's colour does not count. The strategy then waits for
     the opposite move to confirm.
     """
     if len(candles) < 2 or candles[-1].timestamp - candles[-2].timestamp != interval_ms:
         return None
     current = candles[-1]
     for hvn in profile.hvns:
-        if current.open < hvn <= current.close:
+        if current.close > current.open and current.open < hvn <= current.high:
             return (
                 "alcista",
-                f"toque de HVN {hvn:,.2f}: vela alcista que abrió debajo y cerró en/sobre el HVN "
+                f"toque de HVN {hvn:,.2f}: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
                 "(siguiente movimiento esperado: bajista)",
             )
-        if current.open > hvn >= current.close:
+        if current.close < current.open and current.open > hvn >= current.low:
             return (
                 "bajista",
-                f"toque de HVN {hvn:,.2f}: vela bajista que abrió encima y cerró en/bajo el HVN "
+                f"toque de HVN {hvn:,.2f}: vela bajista que abrió encima y su mínimo llegó a/bajo el HVN "
                 "(siguiente movimiento esperado: alcista)",
             )
     return None

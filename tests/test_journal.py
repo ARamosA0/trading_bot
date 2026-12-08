@@ -1,10 +1,13 @@
 import logging
 
+import pytest
+
 from app.journal import CROSS_LOGGER, STATUS_LOGGER, log_closed_candle
 from app.models import Candle, Profile, Signal
 from app.strategy import ONE_HOUR_MS, StrategyState
 
 FIFTEEN_MINUTES_MS = 15 * 60 * 1000
+FIVE_MINUTES_MS = 5 * 60 * 1000
 PROFILE = Profile(poc=100.0, vah=105.0, val=95.0, hvns=(99.0, 101.0), row_size=0.5)
 
 
@@ -95,15 +98,19 @@ def test_ema_cross_without_profile_says_why_there_is_no_signal(caplog):
     assert "sin señal: no hay Volume Profile" in cross
 
 
-def test_fifteen_minute_lines_name_their_timeframe(caplog):
+@pytest.mark.parametrize(
+    ("timeframe", "interval_ms", "closed_at"),
+    # Candle 23 opens at 05:45 (15m) or 01:55 (5m) and closes one interval later.
+    [("15m", FIFTEEN_MINUTES_MS, "06:00"), ("5m", FIVE_MINUTES_MS, "02:00")],
+)
+def test_short_timeframe_lines_name_their_timeframe(caplog, timeframe, interval_ms, closed_at):
     caplog.set_level(logging.INFO)
-    candles = crossing_up(FIFTEEN_MINUTES_MS)
+    candles = crossing_up(interval_ms)
 
-    log_closed_candle(candles, StrategyState(period=14, ema_period=3, timeframe="15m"), "bitget", PROFILE, None)
+    log_closed_candle(candles, StrategyState(period=14, ema_period=3, timeframe=timeframe), "bitget", PROFILE, None)
 
     [status] = lines(caplog, STATUS_LOGGER)
     [cross] = lines(caplog, CROSS_LOGGER)
-    # Candle 23 opens at 05:45 and closes at 06:00.
-    assert status.startswith("vela 15m | cierre 1970-01-01 06:00 UTC")
-    assert "velas 15m 24" in status
-    assert cross.startswith("cruce alcista EMA(3) 15m | cierre 1970-01-01 06:00 UTC")
+    assert status.startswith(f"vela {timeframe} | cierre 1970-01-01 {closed_at} UTC")
+    assert f"velas {timeframe} 24" in status
+    assert cross.startswith(f"cruce alcista EMA(3) {timeframe} | cierre 1970-01-01 {closed_at} UTC")
