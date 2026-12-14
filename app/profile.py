@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 from .indicators import volume_profile
 from .models import Candle, Profile
+from .timeframes import INTERVALS_MS
 
 
 def parse_define_datetime(time_text: str, date_text: str, timezone_name: str = "America/Lima") -> int:
@@ -41,7 +42,7 @@ class ProfileState:
         self.start_ms = start_ms
         self.candles = list(candles)
         self.last_refresh_bucket = None
-        self.profile = self._build()
+        self.profile = self._build(self.candles)
         if self.candles:
             self.last_refresh_bucket = self._bucket(self.candles[-1].timestamp)
         return self.profile
@@ -53,7 +54,7 @@ class ProfileState:
             self.candles.append(candle)
         bucket = self._bucket(candle.timestamp)
         if bucket != self.last_refresh_bucket:
-            self.profile = self._build()
+            self.profile = self._build(self.candles)
             self.last_refresh_bucket = bucket
             return True
         return False
@@ -61,8 +62,14 @@ class ProfileState:
     def _bucket(self, timestamp: int) -> int:
         return timestamp // (self.refresh_hours * 60 * 60 * 1000)
 
-    def _build(self) -> Profile | None:
-        return volume_profile(self.candles, self.rows, self.value_area, self.hvn_count) if self.candles else None
+    def at(self, timestamp: int, since: int = 0) -> Profile | None:
+        """The profile as it was at `timestamp`: only with the 4h candles already closed by then."""
+        return self._build(
+            [item for item in self.candles if since <= item.timestamp <= timestamp - INTERVALS_MS["4h"]]
+        )
+
+    def _build(self, candles: list[Candle]) -> Profile | None:
+        return volume_profile(candles, self.rows, self.value_area, self.hvn_count) if candles else None
 
     def description(self, timezone_name: str = "UTC") -> str:
         if self.start_ms is None:

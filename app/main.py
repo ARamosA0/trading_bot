@@ -11,11 +11,13 @@ from .candles import CandleAggregator
 from .config import settings
 from .journal import CROSS_LOGGER, STATUS_LOGGER, log_closed_candle
 from .market import NETWORK_ERRORS, MarketStream
-from .models import Candle
+from .models import Candle, Profile
 from .strategy import StrategyState
 from .telegram_bot import build_application
 from .profile import ProfileState, parse_define_datetime
-from .timeframes import MINUTE_MS, parse_strategy_timeframe
+from .results import record, resolve, summary
+from .state import BotState
+from .timeframes import INTERVALS_MS, MINUTE_MS, parse_strategy_timeframe
 
 
 TIMEFRAMES = (("5m", 5), ("15m", 15), ("1h", 60), ("4h", 240))
@@ -28,6 +30,8 @@ def configure_logging(level: str, log_file: str, status_file: str = "", cross_fi
     logging.basicConfig(level=numeric_level, format=LOG_FORMAT)
     root = logging.getLogger()
     root.setLevel(numeric_level)
+    # httpx logs every request URL at INFO, and Telegram's carry the bot token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     _add_file_handler(root, log_file, LOG_FORMAT)
     # Each dedicated file holds only its own lines; they still reach bot.log and the console.
     _add_file_handler(logging.getLogger(STATUS_LOGGER), status_file, DEDICATED_LOG_FORMAT)
@@ -88,6 +92,26 @@ async def extend_history(
     return [*history, candle][-window:]
 
 
+def rebuild_touches(strategy: StrategyState, candles: list[Candle], profile_state: ProfileState) -> None:
+    """Replay past closed candles so the strategy keeps the touches it would have if the bot had never stopped.
+
+    Each candle sees the profile available when it opened, as in the live loop.
+    Events and signals of the replay are dropped: they are already late.
+    """
+    strategy.reset()
+    profiles: dict[int, Profile | None] = {}
+    for end, candle in enumerate(candles, start=1):
+        bucket = candle.timestamp // INTERVALS_MS["4h"]
+        if bucket not in profiles:
+            profiles[bucket] = profile_state.at(candle.timestamp)
+        if profiles[bucket]:
+            strategy.update(candles[:end], profiles[bucket])
+    logging.getLogger(__name__).info(
+        "Toques de HVN reconstruidos con %s velas de %s: %s activos",
+        len(candles), strategy.timeframe, len(strategy.active_touches),
+    )
+
+
 def can_define_profile(chat_id: int | None, allowed_chats: tuple[int, ...]) -> bool:
     """Only configured chats may replace the profile; with none configured, nobody can."""
     return chat_id is not None and chat_id in allowed_chats
@@ -99,6 +123,7 @@ async def run() -> None:
     logger = logging.getLogger(__name__)
     alerts = AlertService(None, config.chat_ids, config.cooldown_minutes)
     stream = MarketStream(config.provider, config.symbol)
+    state = BotState(config.state_file)
     # Tolerate up to 10% missing minutes (e.g. a reconnection) before discarding a candle.
     aggregators = {timeframe: CandleAggregator(size, max_missing=size // 10) for timeframe, size in TIMEFRAMES}
     histories: dict[str, list] = defaultdict(list)
@@ -112,22 +137,24 @@ async def run() -> None:
         return StrategyState(
             period=config.rsi_period,
             ema_period=config.ema_period,
-            context_window=config.signal_context_window,
+            touch_expiry=config.touch_expiry_bars,
+            zone_pct=config.hvn_zone_pct,
+            risk_reward=config.risk_reward,
             divergence_quality=config.rsi_divergence_quality,
             divergence_wait_confirmation=config.rsi_divergence_wait_confirmation,
             timeframe=timeframe,
         )
 
     # Replaced as a whole by /temporalidad, so pending contexts never mix timeframes.
-    active = {"strategy": new_strategy(config.strategy_timeframe)}
+    active = {"strategy": new_strategy(state.timeframe or config.strategy_timeframe)}
     logger.info(
-        "Estrategia: velas %s, RSI(%s), divergencia %s, confirmación de precio %s, EMA(%s), ventana %s velas",
-        config.strategy_timeframe,
+        "Estrategia: velas %s, zona HVN ±%s%%, toque vigente %s velas, RSI(%s), EMA(%s), TP %sR",
+        active["strategy"].timeframe,
+        config.hvn_zone_pct,
+        config.touch_expiry_bars,
         config.rsi_period,
-        config.rsi_divergence_quality,
-        config.rsi_divergence_wait_confirmation,
         config.ema_period,
-        config.signal_context_window,
+        config.risk_reward,
     )
     latest_price = {"value": None}
 
@@ -149,6 +176,35 @@ async def run() -> None:
             )
         return current
 
+    def use_profile(start_ms: int, candles: list[Candle]) -> None:
+        profile_state.replace(start_ms, candles)
+        active["strategy"].reset()
+        histories["4h"] = candles[-config.profile_window :]
+        logger.info("Volume Profile definido desde %s con %s velas 4h", start_ms, len(candles))
+
+    async def restore_profile() -> None:
+        """Reload the profile of the last /define after a restart."""
+        if profile_state.profile or state.profile_start_ms is None:
+            return
+        try:
+            candles = await stream.four_hour_history(state.profile_start_ms)
+        except NETWORK_ERRORS as exc:
+            logger.warning("No se pudo restaurar el Volume Profile: %s; se reintenta con la próxima vela", exc)
+            return
+        # A /define may have finished during the download, and it wins.
+        if candles and not profile_state.profile:
+            use_profile(state.profile_start_ms, candles)
+
+    async def stats_text() -> str:
+        note = ""
+        try:
+            await resolve(state.signals, stream.history)
+        except NETWORK_ERRORS as exc:
+            logger.warning("No se pudieron actualizar los resultados: %s", exc)
+            note = "\nNo se pudo consultar el exchange: puede haber resultados sin actualizar."
+        state.save()
+        return summary(state.signals, config.fee_maker_pct, config.fee_taker_pct) + note
+
     async def define_profile(args: list[str], chat_id: int | None) -> str:
         if not config.chat_ids:
             return "Configura TELEGRAM_CHAT_IDS para poder usar /define."
@@ -160,10 +216,10 @@ async def run() -> None:
         candles = await stream.four_hour_history(start_ms)
         if not candles:
             raise ValueError("No hay velas 4h cerradas disponibles desde esa fecha.")
-        profile = profile_state.replace(start_ms, candles)
-        active["strategy"].reset()
-        histories["4h"] = candles[-config.profile_window :]
-        logger.info("Volume Profile definido desde %s con %s velas 4h", start_ms, len(candles))
+        use_profile(start_ms, candles)
+        state.profile_start_ms = start_ms
+        state.save()
+        profile = profile_state.profile
         return f"Volume Profile definido desde {args[0]} {args[1]} y reemplazado correctamente.\nVelas 4h cargadas: {len(candles)}\nHVN considerados: {len(profile.hvns) if profile else 0}\nSe actualizará cada {config.profile_refresh_hours}h."
 
     async def choose_timeframe(args: list[str], chat_id: int | None) -> str:
@@ -178,19 +234,23 @@ async def run() -> None:
         if timeframe == current:
             return f"Las alertas ya usan velas de {timeframe}."
         active["strategy"] = new_strategy(timeframe)
+        state.timeframe = timeframe
+        state.save()
         logger.info("Temporalidad de alertas cambiada de %s a %s", current, timeframe)
         return (
-            f"Temporalidad cambiada a {timeframe}. Se descartaron los toques de HVN y divergencias pendientes de {current}. "
-            f"El histórico de {timeframe} se carga al cerrar la próxima vela de {timeframe}; desde ahí se evalúa cada cierre."
+            f"Temporalidad cambiada a {timeframe}; se conserva al reiniciar. "
+            f"Al cerrar la próxima vela de {timeframe} se carga su histórico y se reconstruyen los toques de HVN activos; "
+            "desde ahí se evalúa cada cierre."
         )
 
     application = (
         build_application(
-            config.telegram_token, alerts, status_text, define_profile, choose_timeframe, config.ema_period
+            config.telegram_token, alerts, status_text, define_profile, choose_timeframe, stats_text, config.ema_period
         )
         if config.telegram_token
         else None
     )
+    await restore_profile()
     if application:
         alerts.bot = application.bot
         await application.initialize()
@@ -203,6 +263,7 @@ async def run() -> None:
     try:
         async for candle in stream.candles():
             latest_price["value"] = candle.close
+            await restore_profile()
             strategy = active["strategy"]
             candle_closed = False
             closed_4h = None
@@ -228,14 +289,18 @@ async def run() -> None:
             # to avoid using the evaluated candle's own data to define HVN levels.
             update = None
             if candle_closed and profile_state.profile:
-                update = strategy.update(histories[strategy.timeframe], profile_state.profile)
+                history = histories[strategy.timeframe]
+                # After a restart, /define, /temporalidad or a gap the strategy hasn't seen the previous candle.
+                if len(history) > 1 and strategy.last_bar_timestamp != history[-2].timestamp:
+                    rebuild_touches(strategy, history[:-1], profile_state)
+                update = strategy.update(history, profile_state.profile)
             if candle_closed:
                 log_closed_candle(
                     histories[strategy.timeframe],
                     strategy,
                     stream.provider,
                     profile_state.profile,
-                    update.signal if update else None,
+                    update,
                 )
             if closed_4h is not None:
                 refreshed = profile_state.add(closed_4h)
@@ -257,6 +322,8 @@ async def run() -> None:
                         )
                     await alerts.send_event(event)
                 if update.signal:
+                    state.signals.append(record(update.signal))
+                    state.save()
                     await alerts.send(update.signal)
     finally:
         if application:

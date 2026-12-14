@@ -13,6 +13,7 @@ ONE_HOUR_MS = INTERVALS_MS["1h"]
 FOUR_HOURS_MS = INTERVALS_MS["4h"]
 # Binance uses the bot's names; Bitget rejects "15m"/"5m" and wants "15min"/"5min".
 BITGET_GRANULARITIES = {"15m": "15min", "5m": "5min"}
+BITGET_WS_URL = "wss://ws.bitget.com/v2/ws/public"
 BITGET_PING_SECONDS = 25
 # Failures of the exchange connection or of its payloads; callers degrade instead of crashing.
 NETWORK_ERRORS = (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError, KeyError, ValueError)
@@ -33,10 +34,8 @@ class MarketStream:
                     yield candle
                 LOGGER.warning("WebSocket %s cerrado por el servidor; reconectando", self.provider)
             except NETWORK_ERRORS as exc:
-                LOGGER.warning("WebSocket %s desconectado: %s", self.provider, exc)
-                if self.provider == "bitget":
-                    LOGGER.warning("Bitget no disponible; cambiando al WebSocket público de Binance")
-                    self.provider = "binance"
+                # Reconnect to the same exchange: switching would mix another exchange's prices with the profile.
+                LOGGER.warning("WebSocket %s desconectado: %s; reconectando en %s s", self.provider, exc, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
 
@@ -47,18 +46,12 @@ class MarketStream:
     async def history(self, start_ms: int, timeframe: str) -> list[Candle]:
         """Load closed `timeframe` candles ("5m", "15m", "1h" or "4h") from start_ms through the latest closed one."""
         if timeframe not in INTERVALS_MS:
-            # Outside the try: a caller bug must not look like a Bitget outage.
+            # Checked before any request, so a caller bug fails here and not as a bad exchange reply.
             raise ValueError(f"timeframe no soportado: {timeframe}")
-        try:
-            if self.provider == "bitget":
-                return await self._bitget_history(start_ms, timeframe)
-            return await self._binance_history(start_ms, timeframe)
-        except NETWORK_ERRORS as exc:
-            if self.provider != "bitget":
-                raise
-            LOGGER.warning("No se pudo cargar histórico de Bitget: %s. Usando Binance.", exc)
-            self.provider = "binance"
-            return await self._binance_history(start_ms, timeframe)
+        # No fallback to another exchange: callers keep what they have or report the error.
+        if self.provider == "bitget":
+            return await self._bitget_history(start_ms, timeframe)
+        return await self._binance_history(start_ms, timeframe)
 
     async def _bitget_history(self, start_ms: int, timeframe: str) -> list[Candle]:
         interval_ms = INTERVALS_MS[timeframe]
@@ -108,11 +101,10 @@ class MarketStream:
         return _closed(candles, interval_ms, start_ms)
 
     async def _bitget(self) -> AsyncIterator[Candle]:
-        url = "wss://ws.bitget.com/v2/ws/public"
         request = {"op": "subscribe", "args": [{"instType": "SPOT", "channel": "candle1m", "instId": self.symbol}]}
         current: Candle | None = None
         async with aiohttp.ClientSession() as session:
-            async with session.ws_connect(url, heartbeat=20) as ws:
+            async with session.ws_connect(BITGET_WS_URL, heartbeat=20) as ws:
                 await ws.send_json(request)
                 keepalive = asyncio.create_task(_send_pings(ws, BITGET_PING_SECONDS))
                 try:

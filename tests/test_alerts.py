@@ -37,12 +37,41 @@ class RecordingBot:
         self.texts.append(text)
 
 
+def signal(direction: str = "COMPRA", timeframe: str = "15m") -> Signal:
+    profile = Profile(100.0, 105.0, 95.0)
+    # Closes 2026-12-11 15:00 UTC; the pending lasts 12 candles of 15m, until 18:00 UTC.
+    close = 1_797_001_200_000
+    return Signal(direction, timeframe, 101.0, 50.0, profile, "motivo", close, 100.0, 100.5, 99.5, 102.2, 0.99, 1.7, close + 3 * 3_600_000)
+
+
 def test_signal_alert_names_its_own_timeframe():
     bot = RecordingBot()
-    signal = Signal("COMPRA", "15m", 100.0, 50.0, Profile(100.0, 105.0, 95.0), "motivo", 0, 99.0, "alcista", "toque")
 
-    asyncio.run(AlertService(bot, (111,), cooldown_minutes=15).send(signal))
+    asyncio.run(AlertService(bot, (111,), cooldown_minutes=15).send(signal()))
 
     [text] = bot.texts
-    assert "(15m)" in text and "cierre 15m" in text
+    assert "(15m)" in text
     assert "1h" not in text
+
+
+def test_signal_alert_suggests_the_pending_order():
+    bot = RecordingBot()
+
+    asyncio.run(AlertService(bot, (111,), cooldown_minutes=15).send(signal()))
+
+    [text] = bot.texts
+    assert "*buy limit*" in text
+    assert "Entrada (EMA en el cruce): `100.50`" in text
+    assert "SL (extremo de la divergencia): `99.50`" in text
+    assert "TP (1.7R): `102.20`" in text
+    assert "Riesgo: `0.99%`" in text
+    assert "antes de `2026-12-11 18:00 UTC`" in text
+    assert "no envía órdenes" in text
+
+
+def test_sell_signal_suggests_a_sell_limit():
+    bot = RecordingBot()
+
+    asyncio.run(AlertService(bot, (111,), cooldown_minutes=15).send(signal("VENTA")))
+
+    assert "*sell limit*" in bot.texts[0]

@@ -103,3 +103,19 @@ def test_status_and_cross_logs_go_to_separate_files(tmp_path):
     assert "línea general" not in status_text + cross_text
     # bot.log keeps the full picture, as does the console.
     assert all(line in bot_text for line in ("línea de estado", "línea de cruce", "línea general"))
+
+
+def test_telegram_token_in_request_urls_is_not_logged(tmp_path):
+    log_file = tmp_path / "bot.log"
+    original_handlers = logging.root.handlers[:]
+    original_level = logging.root.level
+    try:
+        configure_logging("DEBUG", str(log_file))
+        logging.getLogger("httpx").info("HTTP Request: POST https://api.telegram.org/bot123:SECRETO/getUpdates")
+        for handler in logging.root.handlers:
+            handler.flush()
+        text = log_file.read_text(encoding="utf-8")
+    finally:
+        restore_root_logger(original_handlers, original_level)
+
+    assert "SECRETO" not in text

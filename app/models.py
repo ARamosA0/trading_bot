@@ -22,16 +22,22 @@ class Profile:
 
 @dataclass(frozen=True)
 class Signal:
-    direction: str
+    """A confirmed setup and the pending order it suggests. The bot never places it."""
+
+    direction: str  # "COMPRA" or "VENTA"
     timeframe: str
-    price: float
+    price: float  # close of the candle that crossed the EMA
     rsi: float
     profile: Profile
     reason: str
-    timestamp: int
-    ema: float
-    divergence: str
-    context: str
+    timestamp: int  # close time of that candle
+    hvn: float
+    entry: float  # EMA value at the cross: the limit price
+    stop_loss: float  # extreme of the divergence's second swing
+    take_profit: float
+    risk_pct: float
+    risk_reward: float
+    valid_until: int  # cancel the pending if it is not filled by this close time
 
 
 @dataclass(frozen=True)

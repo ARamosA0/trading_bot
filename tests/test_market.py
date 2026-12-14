@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import aiohttp
+import pytest
 
 from app import market
 from app.market import FOUR_HOURS_MS, MarketStream
@@ -280,3 +281,60 @@ def test_bitget_stream_sends_text_ping_to_keep_socket_open(monkeypatch):
 
     assert "ping" in ws.sent
     assert [candle.timestamp for candle in candles] == [0, 60_000, 120_000]
+
+
+def test_bitget_disconnect_reconnects_to_bitget_instead_of_switching_exchange(monkeypatch):
+    calls = []
+
+    async def flaky_bitget(self):
+        calls.append("bitget")
+        if len(calls) == 1:
+            raise aiohttp.ClientError("Bitget cerró el WebSocket")
+        yield market.Candle(0, 1.0, 2.0, 0.5, 1.5, 3.0)
+
+    async def binance(self):
+        raise AssertionError("no debe usar Binance")
+        yield  # pragma: no cover
+
+    async def no_sleep(delay):
+        return None
+
+    monkeypatch.setattr(MarketStream, "_bitget", flaky_bitget)
+    monkeypatch.setattr(MarketStream, "_binance", binance)
+    monkeypatch.setattr(market.asyncio, "sleep", no_sleep)
+    stream = MarketStream("bitget", "BTCUSDT")
+
+    async def first_candle():
+        candles = stream.candles()
+        candle = await anext(candles)
+        await candles.aclose()
+        return candle
+
+    candle = asyncio.run(first_candle())
+
+    assert candle.timestamp == 0
+    assert calls == ["bitget", "bitget"]
+    assert stream.provider == "bitget"
+
+
+class FailingSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    def get(self, url: str, params: dict) -> FakeResponse:
+        assert "bitget" in url, "no debe pedir histórico a Binance"
+        return FakeResponse(503, {"msg": "service unavailable"})
+
+
+def test_bitget_history_failure_is_reported_without_switching_exchange(monkeypatch):
+    monkeypatch.setattr(market, "_now_ms", lambda: NOW_MS)
+    monkeypatch.setattr(market.aiohttp, "ClientSession", FailingSession)
+    stream = MarketStream("bitget", "BTCUSDT")
+
+    with pytest.raises(aiohttp.ClientError):
+        asyncio.run(stream.history(NOW_MS - 10 * ONE_HOUR_MS, "1h"))
+
+    assert stream.provider == "bitget"

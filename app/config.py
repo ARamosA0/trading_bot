@@ -33,7 +33,9 @@ class Settings:
     profile_value_area: float
     profile_hvn_count: int
     profile_refresh_hours: int
-    signal_context_window: int
+    touch_expiry_bars: int
+    hvn_zone_pct: float
+    risk_reward: float
     ema_period: int
     profile_window: int
     cooldown_minutes: int
@@ -42,6 +44,9 @@ class Settings:
     log_file: str
     status_log_file: str
     cross_log_file: str
+    state_file: str
+    fee_maker_pct: float
+    fee_taker_pct: float
 
 
 def settings() -> Settings:
@@ -64,13 +69,18 @@ def settings() -> Settings:
         profile_value_area=float(os.getenv("VOLUME_PROFILE_VALUE_AREA", "70")),
         profile_hvn_count=int(os.getenv("VOLUME_PROFILE_HVN_COUNT", "10")),
         profile_refresh_hours=int(os.getenv("VOLUME_PROFILE_REFRESH_HOURS", "4")),
-        signal_context_window=int(os.getenv("SIGNAL_CONTEXT_WINDOW", "16")),
+        touch_expiry_bars=int(os.getenv("TOUCH_EXPIRY_BARS", "48")),
+        hvn_zone_pct=float(os.getenv("HVN_ZONE_PCT", "0.20")),
+        risk_reward=float(os.getenv("RISK_REWARD", "1.7")),
         ema_period=int(os.getenv("EMA_PERIOD", "15")),
         profile_window=int(os.getenv("VOLUME_PROFILE_WINDOW", "240")),
         cooldown_minutes=int(os.getenv("ALERT_COOLDOWN_MINUTES", "15")),
-        strategy_timeframe=parse_strategy_timeframe(os.getenv("STRATEGY_TIMEFRAME", "1h")),
+        strategy_timeframe=parse_strategy_timeframe(os.getenv("STRATEGY_TIMEFRAME", "15m")),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         log_file=os.getenv("LOG_FILE", "logs/bot.log"),
         status_log_file=os.getenv("STATUS_LOG_FILE", "logs/status.log"),
         cross_log_file=os.getenv("CROSS_LOG_FILE", "logs/cruces.log"),
+        state_file=os.getenv("STATE_FILE", "data/state.json"),
+        fee_maker_pct=float(os.getenv("FEE_MAKER_PCT", "0.02")),
+        fee_taker_pct=float(os.getenv("FEE_TAKER_PCT", "0.06")),
     )

@@ -7,3 +7,4 @@ services:
     init: true
     volumes:
       - ./logs:/app/logs
+      - ./data:/app/data

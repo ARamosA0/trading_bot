@@ -4,7 +4,7 @@ import pytest
 
 from app.journal import CROSS_LOGGER, STATUS_LOGGER, log_closed_candle
 from app.models import Candle, Profile, Signal
-from app.strategy import ONE_HOUR_MS, StrategyState
+from app.strategy import ONE_HOUR_MS, HvnTouch, StrategyState, StrategyUpdate
 
 FIFTEEN_MINUTES_MS = 15 * 60 * 1000
 FIVE_MINUTES_MS = 5 * 60 * 1000
@@ -60,33 +60,48 @@ def test_hour_without_ema_cross_writes_nothing_to_cross_log(caplog):
     assert lines(caplog, CROSS_LOGGER) == []
 
 
-def test_ema_cross_without_signal_lists_pending_contexts(caplog, monkeypatch):
+def test_ema_cross_without_signal_says_why(caplog, monkeypatch):
     caplog.set_level(logging.INFO)
     candles = crossing_up()
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", lambda *args, **kwargs: ("bajista", "toque de prueba"))
+    # A touch from below (looking for a sell) on the candle before the bullish cross.
+    monkeypatch.setattr(
+        "app.strategy.detect_hvn_touch",
+        lambda candles, *args, **kwargs: [HvnTouch("bajista", 101.0, "toque de prueba")] if len(candles) == 23 else [],
+    )
     monkeypatch.setattr("app.strategy.rsi_divergence", lambda *args, **kwargs: None)
     strategy = StrategyState(period=14, ema_period=3)
+    strategy.update(candles[:-1], PROFILE)
     update = strategy.update(candles, PROFILE)
 
-    log_closed_candle(candles, strategy, "bitget", PROFILE, update.signal)
+    log_closed_candle(candles, strategy, "bitget", PROFILE, update)
 
+    [status] = lines(caplog, STATUS_LOGGER)
     [cross] = lines(caplog, CROSS_LOGGER)
+    assert "toques HVN activos: VENTA en HVN 101.00 hace 1 velas" in status
     assert cross.startswith("cruce alcista EMA(3)")
     assert "precio 102.00" in cross
-    assert "sin señal" in cross
-    assert "toques HVN bajista" in cross
-    assert "divergencias ninguna" in cross
+    assert "sin señal: ningún toque de HVN activo busca COMPRA" in cross
+
+
+def test_status_without_touches_says_so(caplog):
+    caplog.set_level(logging.INFO)
+
+    log_closed_candle(rising(), StrategyState(), "bitget", PROFILE, None)
+
+    [status] = lines(caplog, STATUS_LOGGER)
+    assert status.endswith("toques HVN activos: ninguno")
 
 
 def test_ema_cross_that_confirms_signal_names_it(caplog):
     caplog.set_level(logging.INFO)
     candles = crossing_up()
-    signal = Signal("COMPRA", "1h", 102.0, 60.0, PROFILE, "motivo", candles[-1].timestamp + ONE_HOUR_MS, 99.5, "alcista", "toque")
+    close = candles[-1].timestamp + ONE_HOUR_MS
+    signal = Signal("COMPRA", "1h", 102.0, 60.0, PROFILE, "motivo", close, 100.0, 99.5, 97.5, 102.9, 2.01, 1.7, close)
 
-    log_closed_candle(candles, StrategyState(ema_period=3), "bitget", PROFILE, signal)
+    log_closed_candle(candles, StrategyState(ema_period=3), "bitget", PROFILE, StrategyUpdate(signal=signal))
 
     [cross] = lines(caplog, CROSS_LOGGER)
-    assert "señal COMPRA" in cross
+    assert "señal COMPRA: entrada 99.50 | SL 97.50 | TP 102.90 | riesgo 2.01%" in cross
 
 
 def test_ema_cross_without_profile_says_why_there_is_no_signal(caplog):

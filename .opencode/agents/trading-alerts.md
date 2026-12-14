@@ -12,7 +12,7 @@ Construir y mantener una aplicación Python 3.12 que:
 
 - Consuma datos públicos en tiempo real, sin API keys privadas.
 - Use Bitget como proveedor preferido mediante su WebSocket público.
-- Use Binance como fallback configurable o automático.
+- Use Binance solo si se configura a mano con `MARKET_PROVIDER=binance`; nunca cambie de exchange de forma automática (el exchange del usuario es Bitget).
 - Construya velas cerradas de 1h y 4h a partir de datos de 1m.
 - Calcule RSI y Volume Profile con POC, VAH y VAL.
 - Calcule EMA(15) sobre velas de 1h.
@@ -41,7 +41,11 @@ Construir y mantener una aplicación Python 3.12 que:
 - `app/alerts.py`: formato, cooldown y entrega de alertas.
 - `app/telegram_bot.py`: comandos y handlers de Telegram.
 - `app/main.py`: composición, ciclo asíncrono y buffers.
+- `app/state.py`: lo que sobrevive a un reinicio (inicio del perfil, temporalidad y señales) en `data/state.json`.
+- `app/results.py`: resultado de cada señal para `/stats`, con las reglas del backtest de la skill.
+- `app/backtest.py`: backtest con la estrategia y el perfil del propio bot (`python -m app.backtest`).
 - `Dockerfile` y `docker-compose.yml`: ejecución reproducible 24/7.
+- `app/check.py`: comprueba la conexión con el exchange y Telegram sin enviar mensajes (`python -m app.check`).
 - `tests/`: pruebas unitarias y de integración.
 - `docs/`: decisiones y documentación del proyecto.
 
@@ -60,17 +64,17 @@ Construir y mantener una aplicación Python 3.12 que:
 
 ## Estrategia vigente
 
-Una alerta final solo es válida cuando se cumplen las tres condiciones, evaluadas con velas cerradas de 1h:
+Es la estrategia de la skill `estrategia-hvn-rsi-ema` (detalle en el README). Una alerta final solo es válida cuando se cumplen las tres condiciones, evaluadas con velas cerradas de la temporalidad elegida (15m por defecto, 5m o 1h):
 
-1. El precio toca un HVN importante y se identifica si llega desde arriba (posible soporte) o desde abajo (posible resistencia).
-2. Se forma una divergencia alcista/bajista del RSI en 1h, en la misma dirección que el toque y dentro de la ventana configurada por `SIGNAL_CONTEXT_WINDOW` (16 velas por defecto).
-3. Una vela cerrada de 1h cruza EMA(15) en la misma dirección.
+1. El precio entra en la zona de un HVN (`HVN_ZONE_PCT`, 0.20 %) viniendo de una vela que cerró fuera: desde arriba es soporte (COMPRA), desde abajo es resistencia (VENTA). El toque vive `TOUCH_EXPIRY_BARS` velas (48).
+2. Después del toque hay una divergencia RSI(14) en la dirección del setup, medida en la vela del cruce.
+3. Una vela cerrada cruza EMA(15) en la misma dirección. La alerta sugiere una pendiente: entrada en la EMA, SL en el extremo de la divergencia y TP a `RISK_REWARD` (1.7R).
 
-Además se envían avisos parciales al tocar un HVN y al confirmarse una divergencia RSI en 1h. Los avisos parciales no sustituyen la alerta final ni constituyen una señal de operación.
+Además se envían avisos parciales al tocar un HVN, cuando la divergencia ya está formada y cuando el indicador de TradingView marca una divergencia (este último solo es informativo). Los avisos parciales no sustituyen la alerta final ni constituyen una señal de operación.
 
 `/define` debe interpretar la fecha en `TIMEZONE` —por defecto `America/Lima` (UTC−5)—, cargar únicamente velas 4h cerradas desde ese instante y reemplazar de forma atómica el perfil anterior. Nunca borres el historial anterior antes de que la nueva descarga sea válida.
 
-El contexto del HVN puede permanecer pendiente durante las siguientes velas mientras se esperan la divergencia y la confirmación de 1h. No relajes esta secuencia sin documentarlo y añadir pruebas.
+El toque de HVN permanece activo durante las siguientes velas mientras se esperan la divergencia y el cruce de la EMA. No relajes esta secuencia sin documentarlo y añadir pruebas.
 
 ## Señales
 

@@ -1,501 +1,430 @@
 import pytest
 
 from app.models import Candle, Profile
-from app.strategy import ONE_HOUR_MS, StrategyState, detect_hvn_touch
+from app.strategy import (
+    ONE_HOUR_MS,
+    ORDER_EXPIRY_BARS,
+    Divergence,
+    HvnTouch,
+    StrategyState,
+    detect_hvn_touch,
+    pending_order,
+    touch_divergence,
+)
 
 FIFTEEN_MINUTES_MS = 15 * 60 * 1000
 FIVE_MINUTES_MS = 5 * 60 * 1000
 PROFILE = Profile(poc=100.0, vah=105.0, val=95.0, hvns=(100.0,), row_size=0.5)
 
 
-def hourly(count: int = 8) -> list[Candle]:
+def pair(previous_close: float, candle: tuple[float, float, float, float]) -> list[Candle]:
+    """A previous candle closing at `previous_close` and the candle (open, high, low, close) after it."""
     return [
-        Candle(index * ONE_HOUR_MS, 100.0, 101.0, 99.0, 100.0 + index, 10.0)
-        for index in range(count)
+        Candle(0, previous_close, previous_close + 0.1, previous_close - 0.1, previous_close, 10.0),
+        Candle(ONE_HOUR_MS, *candle, 10.0),
     ]
 
 
-def test_hvn_touch_is_bullish_when_body_crosses_up():
+def from_closes(closes: list[float], interval_ms: int = ONE_HOUR_MS) -> list[Candle]:
+    """Candles opening at the previous close, with 0.1 wicks."""
+    candles = []
+    previous = closes[0]
+    for index, close in enumerate(closes):
+        candles.append(
+            Candle(index * interval_ms, previous, max(previous, close) + 0.1, min(previous, close) - 0.1, close, 10.0)
+        )
+        previous = close
+    return candles
+
+
+# --- touch -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "candle",
+    [
+        (101.0, 101.2, 99.9, 100.8),  # bullish hammer: the colour does not matter
+        (101.0, 101.2, 99.5, 99.6),  # bearish candle that breaks through
+        (101.0, 101.2, 100.15, 100.9),  # low stops inside the 0.20 % zone, above the HVN
+    ],
+)
+def test_arriving_from_above_is_a_long_touch(candle):
+    [touch] = detect_hvn_touch(pair(101.0, candle), PROFILE)
+
+    assert touch == HvnTouch("alcista", 100.0, touch.reason)
+    assert "desde arriba" in touch.reason and "soporte" in touch.reason and "COMPRA" in touch.reason
+
+
+@pytest.mark.parametrize(
+    "candle",
+    [
+        (99.0, 100.1, 98.8, 98.9),  # bearish rejection wick
+        (99.0, 100.5, 98.8, 100.4),  # bullish candle that breaks through
+        (99.0, 99.85, 98.8, 99.2),  # high stops inside the zone, below the HVN
+    ],
+)
+def test_arriving_from_below_is_a_short_touch(candle):
+    [touch] = detect_hvn_touch(pair(99.0, candle), PROFILE)
+
+    assert touch.direction == "bajista" and touch.hvn == 100.0
+    assert "desde abajo" in touch.reason and "resistencia" in touch.reason and "VENTA" in touch.reason
+
+
+def test_candle_that_stays_outside_the_zone_is_not_a_touch():
+    assert detect_hvn_touch(pair(101.0, (101.0, 101.2, 100.25, 100.9)), PROFILE) == []
+    assert detect_hvn_touch(pair(99.0, (99.0, 99.75, 98.8, 99.2)), PROFILE) == []
+
+
+def test_previous_close_inside_the_zone_is_not_a_new_touch():
+    assert detect_hvn_touch(pair(100.1, (100.1, 100.3, 99.7, 99.8)), PROFILE) == []
+
+
+def test_zone_width_is_configurable():
+    candle = (101.0, 101.2, 100.4, 100.9)  # 0.4 % above the HVN
+
+    assert detect_hvn_touch(pair(101.0, candle), PROFILE) == []
+    assert detect_hvn_touch(pair(101.0, candle), PROFILE, zone_pct=0.5)[0].direction == "alcista"
+
+
+def test_every_touched_hvn_is_reported():
+    profile = Profile(100.0, 105.0, 95.0, hvns=(100.0, 99.0))
+
+    touches = detect_hvn_touch(pair(101.0, (101.0, 101.2, 98.5, 98.8)), profile)
+
+    assert [(touch.direction, touch.hvn) for touch in touches] == [("alcista", 100.0), ("alcista", 99.0)]
+
+
+def test_touch_needs_the_previous_candle_without_a_gap():
+    candles = pair(101.0, (101.0, 101.2, 99.9, 100.8))
+    candles[0] = Candle(-ONE_HOUR_MS, 101.0, 101.1, 100.9, 101.0, 10.0)
+
+    assert detect_hvn_touch(candles, PROFILE) == []
+
+
+def test_touch_on_fifteen_minute_candles():
     candles = [
-        Candle(0, 100.5, 101.0, 99.5, 100.0, 10.0),
-        Candle(ONE_HOUR_MS, 99.0, 101.0, 98.5, 100.5, 10.0),
+        Candle(0, 101.0, 101.1, 100.9, 101.0, 10.0),
+        Candle(FIFTEEN_MINUTES_MS, 101.0, 101.2, 99.9, 100.8, 10.0),
     ]
 
-    touch = detect_hvn_touch(candles, PROFILE)
-
-    assert touch is not None
-    assert touch[0] == "alcista"
-    assert "abrió debajo" in touch[1]
-    assert "siguiente movimiento esperado: bajista" in touch[1]
+    assert detect_hvn_touch(candles, PROFILE) == []
+    assert detect_hvn_touch(candles, PROFILE, interval_ms=FIFTEEN_MINUTES_MS)[0].direction == "alcista"
 
 
-def test_hvn_touch_is_bearish_when_body_crosses_down():
-    candles = [
-        Candle(0, 99.5, 100.5, 99.0, 100.0, 10.0),
-        Candle(ONE_HOUR_MS, 101.0, 101.5, 99.0, 99.5, 10.0),
-    ]
-
-    touch = detect_hvn_touch(candles, PROFILE)
-
-    assert touch is not None
-    assert touch[0] == "bajista"
-    assert "abrió encima" in touch[1]
-    assert "siguiente movimiento esperado: alcista" in touch[1]
+# --- divergence --------------------------------------------------------------
 
 
-def test_hvn_touch_accepts_close_at_the_hvn():
-    bullish = [
-        Candle(0, 100.5, 101.0, 99.5, 100.0, 10.0),
-        Candle(ONE_HOUR_MS, 99.0, 100.0, 98.5, 100.0, 10.0),
-    ]
-    bearish = [
-        Candle(0, 99.5, 100.5, 99.0, 100.0, 10.0),
-        Candle(ONE_HOUR_MS, 101.0, 101.5, 100.0, 100.0, 10.0),
-    ]
-
-    bullish_touch = detect_hvn_touch(bullish, PROFILE)
-    bearish_touch = detect_hvn_touch(bearish, PROFILE)
-
-    assert bullish_touch is not None and bullish_touch[0] == "alcista"
-    assert bearish_touch is not None and bearish_touch[0] == "bajista"
+def lows(values: list[float]) -> list[Candle]:
+    return [Candle(index * ONE_HOUR_MS, value + 1, value + 2, value, value + 1, 10.0) for index, value in enumerate(values)]
 
 
-def after(candle: Candle) -> list[Candle]:
-    return [Candle(0, 100.5, 101.0, 99.5, 100.0, 10.0), candle]
+def highs(values: list[float]) -> list[Candle]:
+    return [Candle(index * ONE_HOUR_MS, value - 1, value, value - 2, value - 1, 10.0) for index, value in enumerate(values)]
 
 
-def test_bullish_candle_touches_hvn_with_its_high_even_if_it_closes_below():
-    # Opens below 100, the upper wick reaches 101 and it closes at 99.5.
-    touch = detect_hvn_touch(after(Candle(ONE_HOUR_MS, 99.0, 101.0, 98.5, 99.5, 10.0)), PROFILE)
-
-    assert touch is not None and touch[0] == "alcista"
-    assert "su máximo llegó" in touch[1]
+# Swing low of 95 at index 3 (three higher lows on each side), then a lower low of 94 at index 10.
+SWING_LOWS = [99, 98, 97, 95, 97, 98, 99, 98, 97, 96, 94, 95, 96]
 
 
-def test_bearish_candle_touches_hvn_with_its_low_even_if_it_closes_above():
-    # Opens above 100, the lower wick reaches 99.5 and it closes at 100.5.
-    touch = detect_hvn_touch(after(Candle(ONE_HOUR_MS, 101.0, 101.5, 99.5, 100.5, 10.0)), PROFILE)
+def test_bullish_divergence_compares_the_low_since_the_touch_with_the_previous_swing():
+    rsi = [None] * 3 + [20.0] + [30.0] * 6 + [25.0] + [30.0] * 2
 
-    assert touch is not None and touch[0] == "bajista"
-    assert "su mínimo llegó" in touch[1]
+    divergence = touch_divergence(lows(SWING_LOWS), rsi, touch_index=8, direction="alcista")
 
-
-def test_wick_that_just_reaches_the_hvn_counts():
-    bullish = Candle(ONE_HOUR_MS, 99.0, 100.0, 98.5, 99.5, 10.0)
-    bearish = Candle(ONE_HOUR_MS, 101.0, 101.5, 100.0, 100.5, 10.0)
-
-    assert detect_hvn_touch(after(bullish), PROFILE)[0] == "alcista"
-    assert detect_hvn_touch(after(bearish), PROFILE)[0] == "bajista"
+    assert divergence == Divergence(95.0, 94.0, 20.0, 25.0)
 
 
-def test_wick_against_the_candle_colour_does_not_count():
-    # Bearish candle opening below the HVN whose upper wick reaches it.
-    red_from_below = Candle(ONE_HOUR_MS, 99.0, 101.0, 98.5, 98.8, 10.0)
-    # Bullish candle opening above the HVN whose lower wick reaches it.
-    green_from_above = Candle(ONE_HOUR_MS, 101.0, 101.8, 99.0, 101.5, 10.0)
-    # Doji: neither bullish nor bearish.
-    doji = Candle(ONE_HOUR_MS, 99.0, 101.0, 98.5, 99.0, 10.0)
+def test_bullish_divergence_needs_a_higher_rsi_at_the_lower_low():
+    rsi = [None] * 3 + [20.0] + [30.0] * 6 + [20.5] + [30.0] * 2
 
-    for candle in (red_from_below, green_from_above, doji):
-        assert detect_hvn_touch(after(candle), PROFILE) is None
+    assert touch_divergence(lows(SWING_LOWS), rsi, touch_index=8, direction="alcista") is None
 
 
-def test_wick_that_stops_short_of_the_hvn_does_not_count():
-    assert detect_hvn_touch(after(Candle(ONE_HOUR_MS, 99.0, 99.9, 98.5, 99.5, 10.0)), PROFILE) is None
-    assert detect_hvn_touch(after(Candle(ONE_HOUR_MS, 101.0, 101.5, 100.1, 100.5, 10.0)), PROFILE) is None
+def test_only_the_most_recent_swing_is_compared():
+    # Swing lows at index 3 (RSI 10, would diverge) and index 10 (RSI 30, doesn't); new low 94 at index 17.
+    values = [99, 98, 97, 95, 97, 98, 99, 98, 97, 96, 95.5, 96, 97, 98, 97, 96, 95, 94, 95, 96]
+    rsi = [None] * 3 + [10.0] + [30.0] * 13 + [25.0] + [30.0] * 2
+
+    assert touch_divergence(lows(values), rsi, touch_index=15, direction="alcista") is None
 
 
-def test_strategy_passes_divergence_settings(monkeypatch):
+def test_bearish_divergence_mirrors_with_highs():
+    values = [101, 102, 103, 105, 103, 102, 101, 102, 103, 104, 106, 105, 104]
+    rsi = [None] * 3 + [80.0] + [70.0] * 6 + [75.0] + [70.0] * 2
+
+    divergence = touch_divergence(highs(values), rsi, touch_index=8, direction="bajista")
+
+    assert divergence == Divergence(105.0, 106.0, 80.0, 75.0)
+
+
+# --- pending order -------------------------------------------------------------
+
+
+def test_long_pending_order_sits_at_the_ema_with_a_one_point_seven_r_target():
+    order = pending_order("alcista", 100.0, Divergence(99.0, 98.0, 20.0, 25.0), 1.7)
+
+    assert order.entry == 100.0 and order.stop_loss == 98.0
+    assert order.take_profit == pytest.approx(103.4)
+    assert order.risk_pct == pytest.approx(2.0)
+
+
+def test_short_pending_order_mirrors_the_long_one():
+    order = pending_order("bajista", 100.0, Divergence(101.0, 102.0, 80.0, 75.0), 1.7)
+
+    assert order.stop_loss == 102.0
+    assert order.take_profit == pytest.approx(96.6)
+
+
+def test_pending_order_is_discarded_when_the_stop_is_too_tight_or_on_the_wrong_side():
+    assert pending_order("alcista", 100.0, Divergence(99.0, 99.99, 20.0, 25.0), 1.7) is None
+    assert pending_order("alcista", 100.0, Divergence(101.0, 100.5, 20.0, 25.0), 1.7) is None
+
+
+# --- state machine -------------------------------------------------------------
+
+
+def flat(count: int = 30, interval_ms: int = ONE_HOUR_MS, price: float = 101.0) -> list[Candle]:
+    """Within 2 % of the HVN at 100, so touches stay valid."""
+    return [Candle(index * interval_ms, price, price + 0.5, price - 0.5, price, 10.0) for index in range(count)]
+
+
+class Script:
+    """Scripted touches, divergences and EMA crosses, keyed by the candle's open time."""
+
+    def __init__(self, monkeypatch, touches=None, crosses=None, divergence=Divergence(101.0, 99.0, 20.0, 25.0)):
+        self.touches = touches or {}
+        self.crosses = crosses or {}
+        self.divergence = divergence
+        self.divergence_calls: list[int] = []
+        monkeypatch.setattr("app.strategy.detect_hvn_touch", self.detect_hvn_touch)
+        monkeypatch.setattr("app.strategy.ema_cross", self.ema_cross)
+        monkeypatch.setattr("app.strategy.touch_divergence", self.touch_divergence)
+        monkeypatch.setattr("app.strategy.rsi_divergence", lambda *args, **kwargs: None)
+
+    def detect_hvn_touch(self, candles, profile, **kwargs):
+        direction = self.touches.get(candles[-1].timestamp)
+        return [HvnTouch(direction, 100.0, f"toque {direction}")] if direction else []
+
+    def ema_cross(self, candles, period, **kwargs):
+        direction = self.crosses.get(candles[-1].timestamp)
+        return (direction, 102.0) if direction else None
+
+    def touch_divergence(self, candles, rsi_values, touch_index, direction, **kwargs):
+        self.divergence_calls.append(touch_index)
+        return self.divergence
+
+
+def run(state: StrategyState, candles: list[Candle], profile: Profile = PROFILE):
+    updates = []
+    for end in range(2, len(candles) + 1):
+        updates.append(state.update(candles[:end], profile))
+    return updates
+
+
+def at(bar: int, interval_ms: int = ONE_HOUR_MS) -> int:
+    return bar * interval_ms
+
+
+def test_touch_then_divergence_then_ema_cross_gives_one_signal_with_its_pending_order(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(14): "alcista"})
+    updates = run(StrategyState(), flat())
+
+    events = [(event.kind, event.direction) for update in updates for event in update.events]
+    signals = [update.signal for update in updates if update.signal]
+    assert events == [("hvn_touch", "alcista"), ("touch_divergence", "alcista")]
+    [signal] = signals
+    assert signal.direction == "COMPRA" and signal.timeframe == "1h"
+    assert signal.timestamp == at(15)  # close of the crossing candle
+    assert signal.hvn == 100.0
+    assert (signal.entry, signal.stop_loss) == (102.0, 99.0)
+    assert signal.take_profit == pytest.approx(102.0 + 1.7 * 3.0)
+    assert signal.risk_reward == 1.7
+    assert signal.valid_until == at(15 + ORDER_EXPIRY_BARS)
+    assert "toque alcista" in signal.reason and "EMA(15)" in signal.reason
+
+
+def test_short_setup_gives_a_sell_signal(monkeypatch):
+    Script(
+        monkeypatch,
+        touches={at(10): "bajista"},
+        crosses={at(14): "bajista"},
+        divergence=Divergence(103.0, 104.0, 80.0, 75.0),
+    )
+
+    [signal] = [update.signal for update in run(StrategyState(), flat(price=99.0)) if update.signal]
+
+    assert signal.direction == "VENTA"
+    assert signal.stop_loss == 104.0
+    assert signal.take_profit == pytest.approx(102.0 - 1.7 * 2.0)
+
+
+def test_divergence_is_measured_from_the_touch_candle(monkeypatch):
+    script = Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(14): "alcista"})
+
+    run(StrategyState(), flat())
+
+    # Every history holds the whole series, so the touch candle's index is its bar.
+    assert set(script.divergence_calls) == {10}
+
+
+def test_cross_against_the_touch_gives_no_signal_and_says_why(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(14): "bajista"})
+
+    updates = run(StrategyState(), flat())
+
+    assert not any(update.signal for update in updates)
+    assert "ningún toque de HVN activo busca VENTA" in updates[13].note
+
+
+def test_cross_without_divergence_keeps_the_touch_for_a_later_cross(monkeypatch):
+    script = Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(12): "alcista", at(16): "alcista"})
+    state = StrategyState()
+    candles = flat()
+
+    script.divergence = None
+    updates = run(state, candles[:13])
+    assert "sin divergencia RSI" in updates[-1].note
+    script.divergence = Divergence(101.0, 99.0, 20.0, 25.0)
+    later = [state.update(candles[:end], PROFILE) for end in range(14, 18)]
+
+    assert [update.signal.timestamp for update in later if update.signal] == [at(17)]
+
+
+def test_cross_on_the_touch_candle_does_not_count(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(10): "alcista"})
+
+    assert not any(update.signal for update in run(StrategyState(), flat()))
+
+
+def test_touch_gives_at_most_one_signal(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(12): "alcista", at(14): "alcista"})
+
+    signals = [update.signal for update in run(StrategyState(), flat()) if update.signal]
+
+    assert [signal.timestamp for signal in signals] == [at(13)]
+
+
+@pytest.mark.parametrize(("cross_bar", "fires"), [(13, True), (14, False)])
+def test_touch_expires_after_the_configured_candles(monkeypatch, cross_bar, fires):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(cross_bar): "alcista"})
+
+    signals = [update.signal for update in run(StrategyState(touch_expiry=3), flat()) if update.signal]
+
+    assert bool(signals) is fires
+
+
+def test_close_two_percent_past_the_hvn_cancels_the_touch(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(14): "alcista"})
+    candles = flat()
+    candles[12] = Candle(at(12), 101.0, 101.0, 97.0, 97.9, 10.0)  # below 100 - 2 %
+
+    assert not any(update.signal for update in run(StrategyState(), candles))
+
+
+def test_nearby_touch_in_the_same_direction_is_the_same_touch(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista", at(11): "alcista", at(12): "bajista"})
+
+    updates = run(StrategyState(), flat())
+
+    touches = [(event.timestamp, event.direction) for update in updates for event in update.events if event.kind == "hvn_touch"]
+    assert touches == [(at(11), "alcista"), (at(13), "bajista")]
+
+
+def test_divergence_after_the_touch_is_announced_once(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"})
+
+    updates = run(StrategyState(), flat())
+
+    [announcement] = [event for update in updates for event in update.events if event.kind == "touch_divergence"]
+    assert announcement.timestamp == at(12)  # first candle after the touch
+    assert "Falta: cierre de vela 1h por ENCIMA de la EMA(15)" in announcement.reason
+
+
+def test_tradingview_divergence_is_only_informative(monkeypatch):
     captured = {}
 
-    def fake_divergence(candles, period=14, *, quality="strict", wait_confirmation=True):
-        captured["period"] = period
-        captured["quality"] = quality
-        captured["wait_confirmation"] = wait_confirmation
-        return None
+    def fake_divergence(candles, period=14, *, quality="strict", wait_confirmation=True, **kwargs):
+        captured.update(period=period, quality=quality, wait_confirmation=wait_confirmation)
+        return "alcista"
 
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", lambda *args, **kwargs: None)
+    Script(monkeypatch, crosses={at(14): "alcista"})
     monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", lambda *args, **kwargs: None)
-    state = StrategyState(
-        period=14,
-        ema_period=15,
-        context_window=16,
-        divergence_quality="normal",
-        divergence_wait_confirmation=False,
-    )
+    state = StrategyState(period=10, divergence_quality="normal", divergence_wait_confirmation=False)
 
-    state.update(hourly(3), PROFILE)
+    updates = run(state, flat())
 
-    assert captured == {"period": 14, "quality": "normal", "wait_confirmation": False}
+    assert captured == {"period": 10, "quality": "normal", "wait_confirmation": False}
+    assert any(event.kind == "rsi_divergence" for update in updates for event in update.events)
+    assert not any(update.signal for update in updates)
 
 
-def test_strategy_sends_partial_events_and_one_final_signal(monkeypatch):
-    series = hourly(7)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[3].timestamp
-    cross_bar = series[5].timestamp
-    touch_reason = (
-        "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-        "(siguiente movimiento esperado: bajista)"
-    )
+def test_gap_discards_active_touches(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(15): "alcista"})
+    candles = flat()
+    del candles[12]
+    state = StrategyState()
 
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return "alcista", touch_reason
-        return None
+    updates = run(state, candles)
 
-    def fake_divergence(candles, period=14, **kwargs):
-        return "bajista" if candles[-1].timestamp == divergence_bar else None
+    assert not any(update.signal for update in updates)
 
-    def fake_cross(candles, period):
-        return ("bajista", 123.45) if candles[-1].timestamp == cross_bar else None
 
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
+def test_reset_discards_active_touches(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"}, crosses={at(14): "alcista"})
+    state = StrategyState()
+    candles = flat()
+    run(state, candles[:12])
 
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-    events = [event for update in updates for event in update.events]
-    signals = [update.signal for update in updates if update.signal is not None]
-
-    assert [(event.kind, event.direction) for event in events] == [
-        ("hvn_touch", "alcista"),
-        ("rsi_divergence", "bajista"),
-    ]
-    assert len(signals) == 1
-    signal = signals[0]
-    assert signal.direction == "VENTA"
-    assert signal.timeframe == "1h"
-    assert signal.divergence == "bajista"
-    assert "toque de HVN" in signal.reason
-    assert "siguiente movimiento esperado: bajista" in signal.reason
-    assert signal.ema == 123.45
-    assert signal.timestamp == cross_bar + ONE_HOUR_MS
-
-
-def test_strategy_bearish_touch_requires_bullish_confirmation(monkeypatch):
-    series = hourly(7)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[3].timestamp
-    cross_bar = series[5].timestamp
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return (
-                "bajista",
-                "toque de HVN 100.00: vela bajista que abrió encima y su mínimo llegó a/bajo el HVN "
-                "(siguiente movimiento esperado: alcista)",
-            )
-        return None
-
-    def fake_divergence(candles, period=14, **kwargs):
-        return "alcista" if candles[-1].timestamp == divergence_bar else None
-
-    def fake_cross(candles, period):
-        return ("alcista", 98.5) if candles[-1].timestamp == cross_bar else None
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-    signals = [update.signal for update in updates if update.signal is not None]
-
-    assert len(signals) == 1
-    assert signals[0].direction == "COMPRA"
-    assert signals[0].divergence == "alcista"
-
-
-def test_strategy_requires_hvn_context(monkeypatch):
-    series = hourly(6)
-    divergence_bar = series[1].timestamp
-    cross_bar = series[3].timestamp
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        "app.strategy.rsi_divergence",
-        lambda candles, period=14, **kwargs: "alcista" if candles[-1].timestamp == divergence_bar else None,
-    )
-    monkeypatch.setattr(
-        "app.strategy.ema_cross",
-        lambda candles, period: ("alcista", 123.45) if candles[-1].timestamp == cross_bar else None,
-    )
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert all(update.signal is None for update in updates)
-
-
-def test_strategy_requires_ema_cross(monkeypatch):
-    series = hourly(6)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[2].timestamp
-
-    monkeypatch.setattr(
-        "app.strategy.detect_hvn_touch",
-        lambda candles, profile, **kwargs: (
-            (
-                "alcista",
-                "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-                "(siguiente movimiento esperado: bajista)",
-            )
-            if candles[-1].timestamp == hvn_bar
-            else None
-        ),
-    )
-    monkeypatch.setattr(
-        "app.strategy.rsi_divergence",
-        lambda candles, period=14, **kwargs: "bajista" if candles[-1].timestamp == divergence_bar else None,
-    )
-    monkeypatch.setattr("app.strategy.ema_cross", lambda *args, **kwargs: None)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert all(update.signal is None for update in updates)
-
-
-def test_strategy_requires_ema_cross_in_the_opposite_direction(monkeypatch):
-    series = hourly(6)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[2].timestamp
-    cross_bar = series[4].timestamp
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return (
-                "alcista",
-                "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-                "(siguiente movimiento esperado: bajista)",
-            )
-        return None
-
-    def fake_divergence(candles, period=14, **kwargs):
-        return "bajista" if candles[-1].timestamp == divergence_bar else None
-
-    def fake_cross(candles, period):
-        return ("alcista", 123.45) if candles[-1].timestamp == cross_bar else None
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert all(update.signal is None for update in updates)
-
-
-def test_strategy_requires_divergence_in_the_opposite_direction(monkeypatch):
-    series = hourly(6)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[2].timestamp
-    cross_bar = series[4].timestamp
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return (
-                "alcista",
-                "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-                "(siguiente movimiento esperado: bajista)",
-            )
-        return None
-
-    def fake_divergence(candles, period=14, **kwargs):
-        return "alcista" if candles[-1].timestamp == divergence_bar else None
-
-    def fake_cross(candles, period):
-        return ("bajista", 123.45) if candles[-1].timestamp == cross_bar else None
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert all(update.signal is None for update in updates)
-
-
-def test_strategy_does_not_pair_divergence_before_hvn_touch(monkeypatch):
-    series = hourly(6)
-    divergence_bar = series[1].timestamp
-    hvn_bar = series[3].timestamp
-    cross_bar = series[4].timestamp
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return (
-                "alcista",
-                "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-                "(siguiente movimiento esperado: bajista)",
-            )
-        return None
-
-    def fake_divergence(candles, period=14, **kwargs):
-        return "bajista" if candles[-1].timestamp == divergence_bar else None
-
-    def fake_cross(candles, period):
-        return ("bajista", 123.45) if candles[-1].timestamp == cross_bar else None
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert all(update.signal is None for update in updates)
-
-
-def test_strategy_expires_context_after_configured_window(monkeypatch):
-    series = hourly(7)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[4].timestamp
-    cross_bar = series[5].timestamp
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return (
-                "alcista",
-                "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-                "(siguiente movimiento esperado: bajista)",
-            )
-        return None
-
-    def fake_divergence(candles, period=14, **kwargs):
-        return "bajista" if candles[-1].timestamp == divergence_bar else None
-
-    def fake_cross(candles, period):
-        return ("bajista", 123.45) if candles[-1].timestamp == cross_bar else None
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-
-    state = StrategyState(period=14, ema_period=15, context_window=2)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert all(update.signal is None for update in updates)
-
-
-def test_strategy_does_not_reuse_the_same_context(monkeypatch):
-    series = hourly(8)
-    hvn_bar = series[1].timestamp
-    divergence_bar = series[3].timestamp
-    first_cross = series[5].timestamp
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        if candles[-1].timestamp == hvn_bar:
-            return (
-                "alcista",
-                "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-                "(siguiente movimiento esperado: bajista)",
-            )
-        return None
-
-    def fake_divergence(candles, period=14, **kwargs):
-        return "bajista" if candles[-1].timestamp == divergence_bar else None
-
-    def fake_cross(candles, period):
-        if candles[-1].timestamp in {first_cross, series[6].timestamp}:
-            return "bajista", 123.45
-        return None
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-
-    assert updates[-3].signal is not None
-    assert updates[-3].signal.direction == "VENTA"
-    assert updates[-2].signal is None
-    assert updates[-1].signal is None
-
-
-def test_strategy_ignores_repeated_or_older_closed_candles(monkeypatch):
-    series = hourly(4)
-    calls = {"count": 0}
-
-    def fake_cross(candles, period):
-        calls["count"] += 1
-        return None
-
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-
-    state.update(series[:2], PROFILE)
-    state.update(series[:2], PROFILE)
-
-    assert calls["count"] == 1
-
-
-def test_strategy_reset_discards_pending_context(monkeypatch):
-    series = hourly(6)
-
-    def fake_hvn_touch(candles, profile, **kwargs):
-        return (
-            "alcista",
-            "toque de HVN 100.00: vela alcista que abrió debajo y su máximo llegó a/sobre el HVN "
-            "(siguiente movimiento esperado: bajista)",
-        )
-
-    monkeypatch.setattr("app.strategy.detect_hvn_touch", fake_hvn_touch)
-    monkeypatch.setattr("app.strategy.rsi_divergence", lambda *args, **kwargs: None)
-    monkeypatch.setattr("app.strategy.ema_cross", lambda *args, **kwargs: None)
-
-    state = StrategyState(period=14, ema_period=15, context_window=16)
-    state.update(series[:2], PROFILE)
     state.reset()
 
-    assert state._pending_hvn == []
-    assert state._pending_divergences == []
+    assert state.active_touches == ()
+    assert not any(state.update(candles[:end], PROFILE).signal for end in range(13, 16))
 
 
-def test_hvn_touch_on_fifteen_minute_candles():
-    candles = [
-        Candle(0, 100.5, 101.0, 99.5, 100.0, 10.0),
-        Candle(FIFTEEN_MINUTES_MS, 99.0, 101.0, 98.5, 100.5, 10.0),
-    ]
+def test_repeated_or_older_candles_are_ignored(monkeypatch):
+    Script(monkeypatch, touches={at(10): "alcista"})
+    state = StrategyState()
+    candles = flat()
+    run(state, candles[:12])
 
-    touch = detect_hvn_touch(candles, PROFILE, interval_ms=FIFTEEN_MINUTES_MS)
-
-    assert touch is not None and touch[0] == "alcista"
+    assert state.update(candles[:12], PROFILE).events == ()
+    assert state.update(candles[:11], PROFILE).events == ()
 
 
 @pytest.mark.parametrize(("timeframe", "interval_ms"), [("15m", FIFTEEN_MINUTES_MS), ("5m", FIVE_MINUTES_MS)])
-def test_short_timeframe_strategy_works_like_one_hour_on_its_own_candles(monkeypatch, timeframe, interval_ms):
-    # Candle 1 crosses the HVN at 100 upwards; the others stay away from it.
-    series = [Candle(0, 98.0, 99.0, 97.0, 98.5, 10.0)]
-    series.append(Candle(interval_ms, 99.0, 101.0, 98.5, 100.5, 10.0))
-    series += [Candle(index * interval_ms, 101.0, 102.0, 100.5, 101.5, 10.0) for index in range(2, 7)]
-    divergence_bar = series[3].timestamp
-    cross_bar = series[5].timestamp
+def test_short_timeframes_work_on_their_own_candles(monkeypatch, timeframe, interval_ms):
+    Script(monkeypatch, touches={at(10, interval_ms): "alcista"}, crosses={at(14, interval_ms): "alcista"})
 
-    def fake_divergence(candles, period=14, **kwargs):
-        return "bajista" if candles[-1].timestamp == divergence_bar else None
+    [signal] = [update.signal for update in run(StrategyState(timeframe=timeframe), flat(interval_ms=interval_ms)) if update.signal]
 
-    def fake_cross(candles, period):
-        return ("bajista", 123.45) if candles[-1].timestamp == cross_bar else None
+    assert signal.timeframe == timeframe
+    assert signal.timestamp == at(15, interval_ms)
+    assert signal.valid_until == at(15 + ORDER_EXPIRY_BARS, interval_ms)
 
-    monkeypatch.setattr("app.strategy.rsi_divergence", fake_divergence)
-    monkeypatch.setattr("app.strategy.ema_cross", fake_cross)
 
-    state = StrategyState(period=14, ema_period=15, context_window=16, timeframe=timeframe)
-    updates = [state.update(series[:end], PROFILE) for end in range(2, len(series) + 1)]
-    events = [event for update in updates for event in update.events]
-    signals = [update.signal for update in updates if update.signal is not None]
+# --- end to end with the real indicators -------------------------------------
 
-    assert [(event.kind, event.direction, event.timeframe) for event in events] == [
-        ("hvn_touch", "alcista", timeframe),
-        ("rsi_divergence", "bajista", timeframe),
-    ]
-    assert [(signal.direction, signal.timeframe) for signal in signals] == [("VENTA", timeframe)]
-    assert signals[0].timestamp == cross_bar + interval_ms
-    assert timeframe in signals[0].reason and "1h" not in signals[0].reason
+
+def bullish_setup_closes() -> list[float]:
+    closes = [115 - 0.3 * index for index in range(30)]  # slow decline
+    closes += [105, 103.5, 102, 101.2]  # sharp drop: first swing low (RSI ~10)
+    closes += [102, 103, 104, 104.5]  # bounce
+    closes += [104, 103.4, 102.8, 102.2, 101.6, 101.0, 100.6, 100.3, 100.1]  # slow drift into the HVN zone
+    closes += [100.4, 101.0, 101.6, 102.3, 103.0, 103.8]  # rally across the EMA
+    return closes
+
+
+def test_real_indicators_give_a_buy_signal_after_a_support_touch():
+    candles = from_closes(bullish_setup_closes())
+
+    updates = run(StrategyState(), candles)
+
+    events = [(event.timestamp // ONE_HOUR_MS - 1, event.kind) for update in updates for event in update.events]
+    assert (45, "hvn_touch") in events  # first candle whose low reaches 100.2
+    assert (46, "touch_divergence") in events  # new low 100.0 with RSI above the swing low of 101.1
+    [signal] = [update.signal for update in updates if update.signal]
+    assert signal.timestamp // ONE_HOUR_MS - 1 == 50  # first close above the EMA
+    assert signal.direction == "COMPRA"
+    assert signal.stop_loss == pytest.approx(100.0)
+    assert signal.entry < signal.price  # buy limit below the close, at the EMA
+    assert signal.take_profit == pytest.approx(signal.entry + 1.7 * (signal.entry - 100.0))
